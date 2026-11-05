@@ -1,9 +1,10 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 import fs from 'node:fs'
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const BACKUP = 'docs/backup-test.json'
 
 const log = (m) => console.log('· ' + m)

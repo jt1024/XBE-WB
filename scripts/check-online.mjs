@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 /**
  * 线上域名自检：验证云端大模型在正式域名下能真正流式返回（本地 localhost 曾被 Origin 校验拦住）。
  * 直接 import 页面自身的 cloud 模块，走与「智能补全」完全相同的链路。
@@ -6,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const URL = 'https://kids-english-home.app.workbuddy.host/?sharecode=3ON7DDCKUO'
 const browser = await chromium.launch({
-  executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  executablePath: chromePath(),
   headless: true,
 })
 const page = await browser.newPage()

@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 /**
  * 讯飞评测协议契约测试：不连服务器，只按官方文档逐条断言帧结构。
  * 覆盖这次踩的坑：英文试题标记、固定 1280B 帧、结束帧不带音频。
@@ -5,7 +6,7 @@
 import { chromium } from 'playwright-core'
 
 const browser = await chromium.launch({
-  executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  executablePath: chromePath(),
   headless: true,
 })
 const page = await browser.newPage()

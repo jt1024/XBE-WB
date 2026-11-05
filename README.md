@@ -108,4 +108,4 @@ node scripts/smoke-restore.mjs  # 邮箱恢复流程
 node scripts/check-online.mjs   # 线上可用性
 ```
 
-（脚本依赖本地 dev 已在 5173 启动；部分脚本含截图输出到 `docs/`。）
+（脚本依赖本地 dev 已在 5173 启动；部分脚本含截图输出到 `docs/`。）浏览器由 `scripts/browser.mjs` 自动探测 Chrome / Edge 的常见安装位置，装在别处可设环境变量 `CHROME_PATH` 指向可执行文件；换机器不必再改脚本里的路径。

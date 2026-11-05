@@ -1,6 +1,7 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const browser = await chromium.launch({ executablePath: CHROME, headless: true })
 const page = await browser.newPage()
 page.on('console', (m) => {

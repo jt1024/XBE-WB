@@ -1,7 +1,8 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 
 const BASE = 'https://kids-english-home.app.workbuddy.host/?sharecode=3ON7DDCKUO'
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }
 

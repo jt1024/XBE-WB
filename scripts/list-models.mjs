@@ -1,5 +1,6 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true })
+const browser = await chromium.launch({ executablePath: chromePath(), headless: true })
 const page = await browser.newPage()
 let body = ''
 page.on('response', async (r) => { if (r.url().endsWith('/.cloud/llm/models')) body = await r.text().catch(() => '') })

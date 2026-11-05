@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 /**
  * 快速添加（AI 自动分类补全）链路验证。
  * 内置一个 OpenAI 兼容的本地 mock 模型服务，验证 粘贴 → 补全 → 预览 → 入库 全链路，
@@ -49,7 +50,7 @@ const server = createServer((req, res) => {
 })
 server.listen(MOCK_PORT)
 
-const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true })
+const browser = await chromium.launch({ executablePath: chromePath(), headless: true })
 const page = await browser.newPage({ viewport: { width: 1100, height: 1200 } })
 page.on('dialog', (d) => d.accept('1234'))
 page.on('pageerror', (e) => console.log('页面错误:', e.message))

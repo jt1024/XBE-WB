@@ -1,7 +1,8 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }
 

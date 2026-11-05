@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import crypto from 'node:crypto'
 
@@ -10,7 +11,7 @@ const sig = crypto.createHmac('sha256', cfg.apiSecret).update(origin, 'utf8').di
 const authOrigin = `api_key="${cfg.apiKey}", algorithm="hmac-sha256", headers="host date request-line", signature="${sig}"`
 const expectedAuth = Buffer.from(authOrigin, 'utf8').toString('base64')
 
-const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true })
+const browser = await chromium.launch({ executablePath: chromePath(), headless: true })
 const page = await browser.newPage()
 await page.goto('http://localhost:5173', { waitUntil: 'networkidle' })
 await page.waitForTimeout(600)

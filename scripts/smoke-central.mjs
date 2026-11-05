@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 /**
  * 评测凭证「集中配置」冒烟测试
  * 需连接 Vite dev server（默认 http://127.0.0.1:5173），因为要动态 import /src/*.ts。
@@ -7,7 +8,7 @@ import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }
 

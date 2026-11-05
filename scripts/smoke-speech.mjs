@@ -1,3 +1,4 @@
+import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 import fs from 'node:fs'
@@ -5,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const CHROME = chromePath()
 const MP3 = fs.readFileSync(path.join(os.tmpdir(), 'xbe-apple.mp3'))
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }
