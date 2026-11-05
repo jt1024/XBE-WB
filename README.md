@@ -79,13 +79,15 @@ docs/             需求文档与截图
 代码用**私有 Git 仓库**同步。`.gitignore` 已排除 `node_modules/`、`dist/`、`*.tsbuildinfo`、`.env*`；`package-lock.json` 必须提交，保证两台机器依赖版本一致。另一台机器首次开工：
 
 ```bash
-git clone <你的私有仓库地址> XBE-WB
+git clone git@github.com:jt1024/XBE-WB.git XBE-WB
 cd XBE-WB
 npm ci          # 按 lock 文件还原依赖，别用 npm install 改动版本
 npm run dev     # http://127.0.0.1:5173/
 ```
 
-日常节奏：开工 `git pull`，收工 `git add -A && git commit -m "..." && git push`。避免两台机器同时改同一个文件。
+> 上面是 SSH 地址，仓库已设为私有。家里电脑若没配过 GitHub SSH key，先 `ssh-keygen -t ed25519 -C "你的邮箱"`，把 `~/.ssh/id_ed25519.pub` 加到 GitHub → Settings → SSH and GPG keys；或改用 `https://github.com/jt1024/XBE-WB.git` 克隆（私有仓库需 Personal Access Token 代替密码）。
+
+日常节奏：开工 `git pull`，收工 `git add -A && git commit -m "..." && git push`（`main` 已跟踪 `origin/main`）。避免两台机器同时改同一个文件。
 
 **不会跟着代码走的东西：**
 
