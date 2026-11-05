@@ -69,10 +69,51 @@ try {
   assert(after.some((t) => /Review/.test(t) && /20 条/.test(t)), 'Review = 11 单词 + 9 词组 = 20 条')
   assert(after.some((t) => /Unit 1/.test(t) && /29 条/.test(t)), 'Unit 1 = 11 单词 + 18 词组句型 = 29 条')
 
+  // 5. 完整度：整册 CSV 每条都带例句/同类句型，导入后不应出现「待补全」
+  const pending = after.filter((t) => /待补全/.test(t))
+  assert(pending.length === 0, `整册导入后无「待补全」单元（实际 ${pending.length} 个）`)
+  if (pending.length) {
+    const missing = await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('english-home-v1'))
+      return s.items.filter((i) => !i.example).map((i) => `${s.units.find((u) => u.id === i.unitId)?.name} | ${i.type} | ${i.en}`)
+    })
+    console.log('   缺例句词条：\n     ' + missing.join('\n     '))
+  }
+
   // 4. Review 详情页标题
   await page.locator('.unit-card', { hasText: 'Review' }).click()
   await page.getByText(/Review Let's Go Camping!/).waitFor()
   log('Review 详情页标题正确')
+
+  // 5. 复现「粘贴时双引号被吃掉」造成的字段错位，再用整册覆盖一键修复
+  const back = async () => {
+    await page.getByRole('button', { name: /← 返回单元总览/ }).click()
+    await page.getByText('单元总览').waitFor()
+  }
+  const openUnit2 = async () => {
+    await page.locator('.unit-card', { hasText: 'Unit 2' }).click()
+    await page.getByText('快速添加').waitFor()
+    await page.getByRole('button', { name: 'CSV 批量导入' }).click()
+  }
+  await back()
+  await openUnit2()
+  await page.locator('textarea').last().fill(csvText.replace(/"/g, ''))
+  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await page.getByText(/导入完成/).waitFor({ timeout: 20000 })
+  await back()
+  const broken = await page.locator('.unit-card').allTextContents()
+  assert(broken.some((t) => /待补全/.test(t)), '引号丢失能复现「待补全」')
+
+  await openUnit2()
+  await page.getByLabel('整册覆盖导入').check()
+  await page.locator('textarea').last().fill(csvText)
+  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await page.getByText(/覆盖清理/).waitFor({ timeout: 20000 })
+  await back()
+  const fixed = await page.locator('.unit-card').allTextContents()
+  assert(!fixed.some((t) => /待补全/.test(t)), '整册覆盖后无「待补全」')
+  const total = await page.evaluate(() => JSON.parse(localStorage.getItem('english-home-v1')).items.length)
+  assert(total === 227, `整册覆盖后总条数回到 227（实际 ${total}）`)
 
   if (process.exitCode) throw new Error('有断言未通过')
   log('整册教材导入回归全部通过')

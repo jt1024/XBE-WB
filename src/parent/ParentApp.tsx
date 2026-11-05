@@ -177,6 +177,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
   const [csvOpen, setCsvOpen] = useState(false)
   const [csvText, setCsvText] = useState('')
   const [csvMsg, setCsvMsg] = useState('')
+  const [csvReplace, setCsvReplace] = useState(false)
 
   if (!unit) {
     return (
@@ -253,11 +254,21 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
       setCsvMsg('没有解析到有效数据。' + errors.join('；'))
       return
     }
+    if (csvReplace && !window.confirm('整册覆盖：会先删除 Unit 1-7 + Review 的全部词条及对应学习进度，再导入当前 CSV。用于修正粘贴错位或整册重录。建议先在「家庭设置」导出备份。确定继续吗？')) return
     const unitMap = new Map(s.units.map((u) => [u.name, u.id]))
     let added = 0
     let updated = 0
     let deduped = 0
+    let removed = 0
     update((d) => {
+      if (csvReplace) {
+        // 只清教材单元的词条，保留单元本身与自定义单元；连进度一起清，避免指向已删词条
+        const unitIds = new Set(d.units.filter((u) => u.textbook).map((u) => u.id))
+        const itemIds = new Set(d.items.filter((i) => unitIds.has(i.unitId)).map((i) => i.id))
+        removed = itemIds.size
+        d.items = d.items.filter((i) => !itemIds.has(i.id))
+        d.progress = d.progress.filter((p) => !itemIds.has(p.itemId))
+      }
       for (const r of rows) {
         // 单元列留空 → 归入当前单元；写了单元名 → 归入/自动创建那个单元
         const targetName = r.unit || unit.name
@@ -300,8 +311,9 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         }
       }
     })
-    setCsvMsg(`导入完成：新增 ${added} · 更新 ${updated}${deduped ? ` · 清理重复 ${deduped}` : ''}。${errors.length ? '问题行：' + errors.join('；') : ''}`)
+    setCsvMsg(`导入完成：${csvReplace ? `覆盖清理 ${removed} 条 · ` : ''}新增 ${added} · 更新 ${updated}${deduped ? ` · 清理重复 ${deduped}` : ''}。${errors.length ? '问题行：' + errors.join('；') : ''}`)
     setCsvText('')
+    setCsvReplace(false)
   }
 
   /** 清空本单元全部词条（连同学习进度），用于删除测试数据或整组换词 */
@@ -407,6 +419,10 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
           <div style={{ margin: '10px 0' }}>
             <p className="muted">每行一条：<b>单元, 类型, 英文, 中文[, 音标, 例句, 例句翻译]</b>（类型：单词 / 词组 / 例句）。<b>单元列可留空</b>（留空归入当前单元）；单元不存在会自动创建；同单元内已有同名词条时会<b>更新</b>而不是重复添加。</p>
             <textarea value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder={SAMPLE_CSV} />
+            <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginTop: 8 }}>
+              <input type="checkbox" aria-label="整册覆盖导入" checked={csvReplace} onChange={(e) => setCsvReplace(e.target.checked)} style={{ width: 'auto', margin: 0, padding: 0 }} />
+              整册覆盖：先清空 Unit 1-7 + Review 的词条再导入（修正粘贴错位 / 整册重录用）
+            </label>
             <div className="row" style={{ marginTop: 8 }}>
               <button className="primary" onClick={doImport}>导入</button>
               <button className="ghost" onClick={() => setCsvText(SAMPLE_CSV)}>填入示例</button>
