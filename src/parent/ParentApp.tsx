@@ -1,0 +1,1398 @@
+import { useSyncExternalStore, useState, useEffect } from 'react'
+import { AppState, ItemType, Kid, Tier } from '../types'
+import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor } from '../store'
+import { parseCsv, SAMPLE_CSV } from '../csv'
+import { completeItems, Draft, loadAiConfig, saveAiConfig, testAiConfig, AiConfig } from '../ai'
+import { IseConfig, loadIseConfig, testIseConfig } from '../ise'
+import {
+  adminStatus, fetchCentralIseConfig, refreshCentralIseConfig, readCentralCache,
+  saveCentralIseConfig, disableCentralIseConfig, saveLocalOverride, clearLocalOverride,
+  uploadLocalToCloud, fetchIseUsage, maskEmail,
+} from '../centralIse'
+import type { CentralMeta, ConfigSource, UsageRow } from '../centralIse'
+import { TEXTBOOKS, MODULES, unitName, unitTitle } from '../textbook'
+import {
+  currentSession, sendLoginCode, verifyLoginCode, syncOnLogin, signOut, schedulePush, pushState,
+} from '../cloudSync'
+
+export function useAppState(): AppState {
+  return useSyncExternalStore(subscribe, getState)
+}
+
+const TYPE_LABEL: Record<ItemType, string> = { word: '单词', phrase: '词组', sentence: '例句' }
+const TIER_LABEL: Record<Tier, string> = { instant: '即时小确幸', privilege: '特权体验', big: '大件目标' }
+
+export default function ParentApp({ onExit }: { onExit: () => void }) {
+  const s = useAppState()
+  const [tab, setTab] = useState<'report' | 'content' | 'plan' | 'shop' | 'approve' | 'family'>('report')
+  return (
+    <div>
+      <div className="topbar">
+        <h1>👨‍👩‍👧 家长后台</h1>
+        <button className="ghost" onClick={onExit}>退出</button>
+      </div>
+      <div className="tabs">
+        {(['report', 'content', 'plan', 'shop', 'approve', 'family'] as const).map((t) => (
+          <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+            {{ report: '学习报告', content: '内容管理', plan: '学习计划', shop: '学分商店', approve: '兑换审批', family: '家庭设置' }[t]}
+            {t === 'approve' && s.redemptions.filter((r) => r.status === 'pending').length > 0
+              ? ` (${s.redemptions.filter((r) => r.status === 'pending').length})`
+              : ''}
+          </button>
+        ))}
+      </div>
+      {tab === 'report' && <ReportTab s={s} />}
+      {tab === 'content' && <ContentTab s={s} />}
+      {tab === 'plan' && <PlanTab s={s} />}
+      {tab === 'shop' && <ShopTab s={s} />}
+      {tab === 'approve' && <ApproveTab s={s} />}
+      {tab === 'family' && <FamilyTab s={s} />}
+    </div>
+  )
+}
+
+type ContentView = { mode: 'overview' } | { mode: 'unit'; unitId: string }
+
+function ContentTab({ s }: { s: AppState }) {
+  const [view, setView] = useState<ContentView>({ mode: 'overview' })
+  if (view.mode === 'unit') {
+    return <UnitDetail key={view.unitId} s={s} unitId={view.unitId} onBack={() => setView({ mode: 'overview' })} />
+  }
+  return <UnitOverview s={s} onOpen={(id) => setView({ mode: 'unit', unitId: id })} />
+}
+
+interface UnitCardData {
+  id: string | null
+  name: string
+  grade: string
+  term: string
+  custom: boolean
+  items: AppState['items']
+}
+
+function unitCardMeta(c: UnitCardData) {
+  return {
+    words: c.items.filter((i) => i.type === 'word').length,
+    phrases: c.items.filter((i) => i.type === 'phrase').length,
+    sentences: c.items.filter((i) => i.type === 'sentence').length,
+    missIpa: c.items.filter((i) => i.type === 'word' && !i.ipa).length,
+    missExample: c.items.filter((i) => !i.example).length,
+  }
+}
+
+/** 单元总览：课本 Unit 1-12 一卡一单元（空单元也列出，方便整册录入）；自定义单元只显示有内容的 */
+function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => void }) {
+  const combos = Array.from(new Set(s.units.filter((u) => u.textbook).map((u) => `${u.grade}|${u.term || '上册'}`)))
+  const comboList = ['五年级|上册', ...combos.filter((c) => c !== '五年级|上册')]
+  const groups = comboList.map((combo) => {
+    const [grade, term] = combo.split('|')
+    return {
+      label: `${grade}${term}`,
+      cards: MODULES.map((m): UnitCardData => {
+        const name = unitName(grade, TEXTBOOKS[0], term, m)
+        const u = s.units.find((x) => x.name === name)
+        return { id: u?.id ?? null, name, grade, term, custom: false, items: u ? s.items.filter((i) => i.unitId === u.id) : [] }
+      }),
+    }
+  })
+  const customCards: UnitCardData[] = s.units
+    .filter((u) => !u.textbook && s.items.some((i) => i.unitId === u.id))
+    .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+    .map((u) => ({ id: u.id, name: u.name, grade: u.grade, term: u.term || '上册', custom: true, items: s.items.filter((i) => i.unitId === u.id) }))
+
+  const open = (c: UnitCardData) => {
+    if (c.id) {
+      onOpen(c.id)
+      return
+    }
+    const id = uid()
+    update((d) => {
+      if (!d.units.some((u) => u.name === c.name)) {
+        d.units.push({ id, name: c.name, grade: c.grade, subject: 'english', order: d.units.length + 1, textbook: TEXTBOOKS[0], term: c.term })
+      }
+    })
+    onOpen(id)
+  }
+
+  const renderCard = (c: UnitCardData) => {
+    const { words, phrases, sentences, missIpa, missExample } = unitCardMeta(c)
+    const m = c.name.match(/(Unit \d+)$/)
+    const title = m ? unitTitle(c.grade, c.term, m[1]) : undefined
+    const gaps = missIpa + missExample
+    return (
+      <button key={c.name} className="unit-card" onClick={() => open(c)}>
+        <div className="row" style={{ justifyContent: 'space-between', margin: 0 }}>
+          <b>{c.name.replace(/^教科版（广州） \S+册 · /, '')}</b>
+          <span className="muted">{c.items.length} 条</span>
+        </div>
+        {title && <div className="muted" style={{ fontSize: 13 }}>{title}</div>}
+        {c.custom && <div className="muted" style={{ fontSize: 13 }}>自定义单元</div>}
+        {c.items.length > 0 ? (
+          <>
+            <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+              单词 {words} · 词组 {phrases} · 例句 {sentences}
+            </div>
+            <div style={{ fontSize: 12, marginTop: 2, color: gaps > 0 ? '#b45309' : 'var(--teal)' }}>
+              {gaps > 0 ? `待补全：音标 ${missIpa} · 例句 ${missExample}` : '内容完整 ✓'}
+            </div>
+          </>
+        ) : (
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>空单元 · 点击进入录入</div>
+        )}
+      </button>
+    )
+  }
+
+  return (
+    <div>
+      <AiConfigPanel />
+      <div className="card">
+        <h2>单元总览</h2>
+        <p className="muted">点单元卡片进入详情录入。空单元也列出来，方便按课本顺序整册录入；卡片上的完整度提示哪些单元还缺音标或例句。</p>
+        {groups.map((g) => (
+          <div key={g.label} style={{ marginTop: 10 }}>
+            <div className="muted" style={{ fontWeight: 600 }}>{TEXTBOOKS[0]} · {g.label}</div>
+            <div className="unit-grid">{g.cards.map(renderCard)}</div>
+          </div>
+        ))}
+        {customCards.length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div className="muted" style={{ fontWeight: 600 }}>自定义单元</div>
+            <div className="unit-grid">{customCards.map(renderCard)}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 单元详情：快速添加（AI 自动分类补全）+ CSV 导入（高级）+ 词条表，共享当前单元上下文 */
+function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack: () => void }) {
+  const unit = s.units.find((u) => u.id === unitId)
+  const [raw, setRaw] = useState('')
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+  const [csvOpen, setCsvOpen] = useState(false)
+  const [csvText, setCsvText] = useState('')
+  const [csvMsg, setCsvMsg] = useState('')
+
+  if (!unit) {
+    return (
+      <div className="card">
+        <p className="muted">单元不存在或已被删除。</p>
+        <button className="ghost" onClick={onBack}>← 返回单元总览</button>
+      </div>
+    )
+  }
+
+  const unitItems = s.items.filter((i) => i.unitId === unitId)
+  const m = unit.name.match(/(Unit \d+)$/)
+  const title = m ? unitTitle(unit.grade, unit.term || '上册', m[1]) : undefined
+  const unitDisplayName = title ? `${m![1]} ${title}` : unit.name
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:\d+[.、)]|[-*•])\s*/, '').trim())
+    .filter(Boolean)
+
+  const generate = async () => {
+    setErr('')
+    setMsg('')
+    if (lines.length === 0) {
+      setErr('先输入要录入的英文，一行一条')
+      return
+    }
+    setBusy(true)
+    try {
+      const unique = Array.from(new Set(lines)).slice(0, 30)
+      const result = await completeItems(unique.map((en) => ({ en })), { grade: unit.grade, unit: unit.name })
+      setDrafts(result)
+      if (lines.length > 30) setMsg('一次最多补全 30 条，本次处理了前 30 条')
+    } catch (e: any) {
+      setErr(e?.message || '补全失败，请重试')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const patchDraft = (i: number, patch: Partial<Draft>) =>
+    setDrafts((list) => list.map((d, idx) => (idx === i ? { ...d, ...patch } : d)))
+
+  const commit = () => {
+    const usable = drafts.filter((d) => d.en.trim() && d.zh.trim())
+    if (usable.length === 0) {
+      setErr('没有可入库的内容（英文和中文释义至少要有一个）')
+      return
+    }
+    update((d) => {
+      for (const row of usable) {
+        d.items.push({
+          id: uid(),
+          unitId,
+          type: row.type,
+          en: row.en.trim(),
+          zh: row.zh.trim(),
+          ipa: row.ipa.trim() || undefined,
+          example: row.example.trim() || undefined,
+          exampleZh: row.exampleZh.trim() || undefined,
+          status: 'confirmed',
+          createdAt: Date.now(),
+        })
+      }
+    })
+    setMsg(`已入库 ${usable.length} 条到「${unit.name}」`)
+    setDrafts([])
+    setRaw('')
+  }
+
+  const doImport = () => {
+    const { rows, errors } = parseCsv(csvText)
+    if (rows.length === 0) {
+      setCsvMsg('没有解析到有效数据。' + errors.join('；'))
+      return
+    }
+    const unitMap = new Map(s.units.map((u) => [u.name, u.id]))
+    let added = 0
+    let updated = 0
+    let deduped = 0
+    update((d) => {
+      for (const r of rows) {
+        // 单元列留空 → 归入当前单元；写了单元名 → 归入/自动创建那个单元
+        const targetName = r.unit || unit.name
+        let id = unitMap.get(targetName)
+        if (!id) {
+          id = uid()
+          d.units.push({ id, name: targetName, grade: unit.grade, subject: 'english', order: d.units.length + 1 })
+          unitMap.set(targetName, id)
+        }
+        // 同单元内同名词条：更新第一条（支持补音标/例句），其余视为重复清理
+        const key = r.en.trim().toLowerCase()
+        const same = d.items.filter((i) => i.unitId === id && i.en.trim().toLowerCase() === key)
+        if (same.length > 0) {
+          const keep = same[0]
+          keep.zh = r.zh || keep.zh
+          if (r.ipa) keep.ipa = r.ipa
+          if (r.example) keep.example = r.example
+          if (r.exampleZh) keep.exampleZh = r.exampleZh
+          keep.status = 'confirmed'
+          updated++
+          for (const dup of same.slice(1)) {
+            d.items = d.items.filter((i) => i.id !== dup.id)
+            d.progress = d.progress.filter((p) => p.itemId !== dup.id)
+            deduped++
+          }
+        } else {
+          d.items.push({
+            id: uid(), unitId: id, type: r.type, en: r.en, zh: r.zh,
+            ipa: r.ipa, example: r.example, exampleZh: r.exampleZh,
+            createdAt: Date.now(), status: 'confirmed',
+          })
+          added++
+        }
+      }
+    })
+    setCsvMsg(`导入完成：新增 ${added} · 更新 ${updated}${deduped ? ` · 清理重复 ${deduped}` : ''}。${errors.length ? '问题行：' + errors.join('；') : ''}`)
+    setCsvText('')
+  }
+
+  /** 清空本单元全部词条（连同学习进度），用于删除测试数据或整组换词 */
+  const clearUnit = () => {
+    const n = unitItems.length
+    if (n === 0) { setCsvMsg('这个单元没有词条。'); return }
+    if (!window.confirm(`确定清空「${unit.name}」的 ${n} 条词条？学习进度也会一并删除，不可撤销。建议先在「家庭设置」导出备份。`)) return
+    const ids = new Set(unitItems.map((i) => i.id))
+    update((d) => {
+      d.items = d.items.filter((i) => !ids.has(i.id))
+      d.progress = d.progress.filter((p) => !ids.has(p.itemId))
+    })
+    setCsvMsg(`已清空「${unit.name}」的 ${n} 条词条。`)
+  }
+
+  return (
+    <div>
+      <div className="row" style={{ margin: 0 }}>
+        <button className="ghost" onClick={onBack}>← 返回单元总览</button>
+      </div>
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div className="row" style={{ margin: 0 }}>
+            <h2 style={{ margin: 0 }}>{unitDisplayName}</h2>
+            {!unit.textbook && <span className="chip muted">自定义</span>}
+          </div>
+          <span className="muted">共 {unitItems.length} 条</span>
+        </div>
+
+        <p className="muted" style={{ marginTop: 14 }}>
+          <b>快速添加</b>：粘贴英文内容（一行一条，单词 / 词组 / 句子混着来都行），点「补全并核对」自动分类并生成中文释义、音标和例句，核对后入库到本单元。
+        </p>
+        <textarea
+          value={raw}
+          onChange={(e) => setRaw(e.target.value)}
+          placeholder={'water\nlook after\nHow was your weekend?'}
+        />
+        <div className="row" style={{ marginTop: 10 }}>
+          <button className="primary" disabled={busy} onClick={generate}>
+            {busy ? '补全中…' : '✨ 补全并核对'}
+          </button>
+          <span className="muted">共 {lines.length} 行</span>
+          {busy && <span className="muted">正在调用模型，约 5-15 秒</span>}
+        </div>
+        {err && <p style={{ color: 'var(--red)', marginTop: 8 }}>{err}</p>}
+        {msg && <p className="muted" style={{ marginTop: 8 }}>{msg}</p>}
+      </div>
+
+      {drafts.length > 0 && (
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h2>补全结果 · 请核对（{drafts.length}）</h2>
+            <div className="row">
+              <button className="ghost" onClick={() => setDrafts([])}>全部丢弃</button>
+              <button className="primary" onClick={commit}>全部确认入库</button>
+            </div>
+          </div>
+          <p className="muted">可直接修改任何字段；类型由模型按内容自动判断，可以逐条改。</p>
+          {drafts.map((d, i) => (
+            <div key={i} className="card" style={{ marginTop: 10, background: 'var(--purple-lt)', borderColor: '#d9d6f5' }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <b style={{ fontSize: 16 }}>{d.en}</b>
+                <div className="row">
+                  <select value={d.type} style={{ width: 'auto' }} onChange={(e) => patchDraft(i, { type: e.target.value as ItemType })}>
+                    <option value="word">单词</option>
+                    <option value="phrase">词组</option>
+                    <option value="sentence">例句</option>
+                  </select>
+                  <button className="ghost warn" onClick={() => setDrafts((l) => l.filter((_, x) => x !== i))}>删除</button>
+                </div>
+              </div>
+              <div className="grid2">
+                <div>
+                  <label>中文释义</label>
+                  <input value={d.zh} onChange={(e) => patchDraft(i, { zh: e.target.value })} />
+                </div>
+                <div>
+                  <label>音标</label>
+                  <input value={d.ipa} onChange={(e) => patchDraft(i, { ipa: e.target.value })} />
+                </div>
+              </div>
+              <div className="grid2">
+                <div>
+                  <label>延伸例句</label>
+                  <input value={d.example} onChange={(e) => patchDraft(i, { example: e.target.value })} />
+                </div>
+                <div>
+                  <label>例句翻译</label>
+                  <input value={d.exampleZh} onChange={(e) => patchDraft(i, { exampleZh: e.target.value })} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>词条列表</h2>
+          <button className="ghost" onClick={() => { setCsvOpen(!csvOpen); setCsvMsg('') }}>CSV 批量导入</button>
+        </div>
+        {csvOpen && (
+          <div style={{ margin: '10px 0' }}>
+            <p className="muted">每行一条：<b>单元, 类型, 英文, 中文[, 音标, 例句, 例句翻译]</b>（类型：单词 / 词组 / 例句）。<b>单元列可留空</b>（留空归入当前单元）；单元不存在会自动创建；同单元内已有同名词条时会<b>更新</b>而不是重复添加。</p>
+            <textarea value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder={SAMPLE_CSV} />
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="primary" onClick={doImport}>导入</button>
+              <button className="ghost" onClick={() => setCsvText(SAMPLE_CSV)}>填入示例</button>
+            </div>
+          </div>
+        )}
+        {csvMsg && (
+          <p className="muted" style={{ marginTop: 8, color: /导入完成|成功|已清空/.test(csvMsg) ? 'var(--teal)' : 'var(--red)' }}>{csvMsg}</p>
+        )}
+        <table>
+          <thead><tr><th>英文</th><th>音标</th><th>中文</th><th>例句 / 同类句型</th><th></th></tr></thead>
+          <tbody>
+            {unitItems.slice().reverse().map((it) => (
+              <tr key={it.id}>
+                <td>
+                  <b>{it.en}</b>
+                  <div className="muted">{TYPE_LABEL[it.type]}</div>
+                </td>
+                <td className="muted">{it.ipa || '—'}</td>
+                <td>{it.zh}</td>
+                <td className="muted">{it.example || '—'}</td>
+                <td>
+                  <button
+                    className="ghost warn"
+                    onClick={() => { if (window.confirm(`删除「${it.en}」？`)) update((d) => { d.items = d.items.filter((x) => x.id !== it.id) }) }}
+                  >
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {unitItems.length === 0 && <tr><td colSpan={5} className="muted">这个单元还没有词条。</td></tr>}
+          </tbody>
+        </table>
+        {/* 低频危险操作放表格底部，避免误点 */}
+        {unitItems.length > 0 && (
+          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 10 }}>
+            <button className="ghost warn" style={{ fontSize: 13, opacity: 0.85 }} onClick={clearUnit}>清空本单元（{unitItems.length}）</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function AiConfigPanel() {
+  const [cfg, setCfg] = useState<AiConfig>(loadAiConfig())
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  const patch = (p: Partial<AiConfig>) => setCfg({ ...cfg, ...p })
+
+  const save = () => {
+    saveAiConfig(cfg)
+    setErr('')
+    setMsg('已保存到本机浏览器')
+  }
+
+  const test = async () => {
+    setBusy(true)
+    setErr('')
+    setMsg('')
+    try {
+      const reply = await testAiConfig(cfg)
+      setMsg('连接成功，模型返回：' + reply)
+      saveAiConfig(cfg)
+    } catch (e: any) {
+      setErr(e?.message || '连接失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const label = cfg.mode === 'key'
+    ? `自备 Key · ${cfg.model}`
+    : '云端模型（免密钥，需发布后使用）'
+
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <h2 style={{ margin: 0 }}>补全引擎</h2>
+          <span className="muted">{label}</span>
+        </div>
+        <button className="ghost" onClick={() => setOpen(!open)}>{open ? '收起' : '配置'}</button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <div className="row">
+            <button className={cfg.mode === 'cloud' ? 'primary' : ''} onClick={() => patch({ mode: 'cloud' })}>
+              云端模型（免密钥）
+            </button>
+            <button className={cfg.mode === 'key' ? 'primary' : ''} onClick={() => patch({ mode: 'key' })}>
+              自备 API Key（本地直连）
+            </button>
+          </div>
+          {cfg.mode === 'key' && (
+            <>
+              <div className="grid2">
+                <div>
+                  <label>接口地址（OpenAI 兼容）</label>
+                  <input value={cfg.baseUrl} onChange={(e) => patch({ baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
+                </div>
+                <div>
+                  <label>模型名</label>
+                  <input value={cfg.model} onChange={(e) => patch({ model: e.target.value })} placeholder="deepseek-chat" />
+                </div>
+              </div>
+              <label>API Key（仅保存在本机浏览器，不会上传）</label>
+              <input type="password" value={cfg.apiKey} onChange={(e) => patch({ apiKey: e.target.value })} placeholder="sk-..." />
+            </>
+          )}
+          {cfg.mode === 'cloud' && (
+            <p className="muted" style={{ marginTop: 8 }}>
+              云端模型免密钥，但云服务对访问域名有校验，通常需要发布到正式域名后才能调用。本地使用请切到「自备 API Key」。
+            </p>
+          )}
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="primary" onClick={save}>保存</button>
+            <button className="ghost" onClick={test} disabled={busy}>{busy ? '测试中…' : '测试连接'}</button>
+          </div>
+          {msg && <p className="muted" style={{ marginTop: 8 }}>{msg}</p>}
+          {err && <p style={{ color: 'var(--red)', marginTop: 8 }}>{err}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReportTab({ s }: { s: AppState }) {
+  if (s.kids.length === 0) return <div className="card empty">先在「家庭设置」里添加孩子。</div>
+  return (
+    <div>
+      <div className="card">
+        <h2>📊 学习报告</h2>
+        <p className="muted">
+          看三个数就够了：<b>还在坚持吗</b>（连续打卡）、<b>记住了吗</b>（听写正确率）、<b>该复习的积压了吗</b>（待复习词数）。
+        </p>
+      </div>
+      {s.kids.map((k) => <KidReport key={k.id} s={s} kid={k} />)}
+    </div>
+  )
+}
+
+function KidReport({ s, kid }: { s: AppState; kid: Kid }) {
+  const r = reportFor(s, kid.id)
+  const p = planOf(s, kid.id)
+  const backlog = r.due > Math.max(20, p.reviewWords * 2)
+  const masteredPct = r.totalItems ? Math.round((r.mastered / r.totalItems) * 100) : 0
+  const learningPct = r.totalItems ? Math.round((r.learning / r.totalItems) * 100) : 0
+  const untouchedPct = Math.max(0, 100 - masteredPct - learningPct)
+
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>{kid.avatar} {kid.name}</h2>
+        <span className="chip coral">🔥 连续 {r.streak} 天</span>
+      </div>
+
+      <div className="kpi">
+        <div className="kpi-cell">
+          <div className="num">{r.learned}<span className="sub">/{r.totalItems}</span></div>
+          <div className="muted">已学词条</div>
+        </div>
+        <div className={'kpi-cell' + (backlog ? ' warn' : '')}>
+          <div className="num">{r.due}</div>
+          <div className="muted">待复习</div>
+        </div>
+        <div className="kpi-cell">
+          <div className="num">{r.accuracy === null ? '—' : `${r.accuracy}%`}</div>
+          <div className="muted">听写正确率</div>
+        </div>
+        <div className="kpi-cell">
+          <div className="num">{r.learned7}</div>
+          <div className="muted">近 7 天练过</div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <div className="muted" style={{ marginBottom: 6 }}>近 7 天听写正确率（✅ = 当天任务全部完成）</div>
+        <div className="bars">
+          {r.days7.map((d) => (
+            <div key={d.date} className="bar-col">
+              <div className="bar-val">{d.accuracy === null ? '' : d.accuracy}</div>
+              <div className="bar-track">
+                {d.accuracy !== null && (
+                  <div
+                    className={'bar-fill' + (d.accuracy >= 80 ? ' good' : d.accuracy >= 60 ? '' : ' low')}
+                    style={{ height: `${Math.max(6, d.accuracy)}%` }}
+                  />
+                )}
+              </div>
+              <div className="bar-x">{d.date.slice(5)}</div>
+              <div className="bar-ok">{d.done ? '✅' : ''}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <div className="muted" style={{ marginBottom: 6 }}>词库掌握情况（共 {r.totalItems} 条）</div>
+        <div className="stack">
+          <div style={{ width: `${masteredPct}%`, background: 'var(--teal)' }} />
+          <div style={{ width: `${learningPct}%`, background: 'var(--purple)' }} />
+          <div style={{ width: `${untouchedPct}%`, background: 'var(--line)' }} />
+        </div>
+        <div className="legend">
+          <span><i style={{ background: 'var(--teal)' }} />已掌握 {r.mastered}</span>
+          <span><i style={{ background: 'var(--purple)' }} />学习中 {r.learning}</span>
+          <span><i style={{ background: 'var(--line)' }} />未学 {r.totalItems - r.learned}</span>
+        </div>
+      </div>
+
+      {r.weakTop.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div className="muted" style={{ marginBottom: 6 }}>最需要补的词</div>
+          <table>
+            <thead><tr><th>词条</th><th>中文</th><th>错次</th><th>遗忘</th></tr></thead>
+            <tbody>
+              {r.weakTop.map((w) => (
+                <tr key={w.item.id}>
+                  <td><b>{w.item.en}</b></td>
+                  <td className="muted">{w.item.zh}</td>
+                  <td>{w.wrong}</td>
+                  <td>{w.lapses}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {backlog && (
+        <div className="advice">
+          待复习 {r.due} 个，已超过每日复习量（{p.reviewWords}）的两倍。建议把「复习词数」调高，或这几天减少新词，先把旧词消化掉。
+        </div>
+      )}
+      {r.accuracy !== null && r.accuracy < 60 && r.dictationTotal >= 5 && (
+        <div className="advice">
+          听写正确率 {r.accuracy}% 偏低。常见原因是听写的词还没学熟，建议把听写词数降到 3~5 个，只考当天新词。
+        </div>
+      )}
+      {r.learned === 0 && <div className="advice">还没有学习记录。孩子登录后完成第一次翻卡，这里就会有数据。</div>}
+    </div>
+  )
+}
+
+function PlanTab({ s }: { s: AppState }) {
+  return (
+    <div>
+      {s.kids.map((k) => (
+        <KidPlan key={k.id} s={s} kid={k} />
+      ))}
+      {s.kids.length === 0 && <div className="card empty">先在「家庭设置」里添加孩子。</div>}
+    </div>
+  )
+}
+
+function KidPlan({ s, kid }: { s: AppState; kid: Kid }) {
+  const p = planOf(s, kid.id)
+  const set = (field: keyof typeof p, v: number) =>
+    update((d) => {
+      let plan = d.plans.find((x) => x.kidId === kid.id)
+      if (!plan) {
+        plan = { kidId: kid.id, ...DEFAULT_PLAN }
+        d.plans.push(plan)
+      }
+      ;(plan as unknown as Record<string, number>)[field] = Math.max(0, Math.round(v) || 0)
+    })
+  return (
+    <div className="card">
+      <h2>{kid.avatar} {kid.name} · 每日学习量</h2>
+      <div className="grid4">
+        <NumField label="新词数（翻卡）" value={p.newWords} onChange={(v) => set('newWords', v)} />
+        <NumField label="复习词数" value={p.reviewWords} onChange={(v) => set('reviewWords', v)} />
+        <NumField label="跟读个数" value={p.followCount} onChange={(v) => set('followCount', v)} />
+        <NumField label="听写词数" value={p.dictationWords} onChange={(v) => set('dictationWords', v)} />
+      </div>
+      <div className="grid4" style={{ marginTop: 4 }}>
+        <NumField label="听写每词读几遍" value={p.dictationRepeats} onChange={(v) => set('dictationRepeats', v)} />
+        <NumField label="读两遍的间隔（秒）" value={p.playIntervalSec} onChange={(v) => set('playIntervalSec', v)} />
+        <NumField label="对话分钟（未开放）" value={p.dialogMinutes} onChange={(v) => set('dialogMinutes', v)} disabled />
+      </div>
+      <p className="muted" style={{ marginTop: 8 }}>
+        任意一项设为 0 表示当天不安排该任务。听写和跟读都从孩子已学过的词里挑，优先挑该复习的；跟读会优先挑词组和例句。
+      </p>
+    </div>
+  )
+}
+
+function NumField({ label, value, onChange, disabled }: { label: string; value: number; onChange: (v: number) => void; disabled?: boolean }) {
+  return (
+    <div>
+      <label>{label}</label>
+      <input type="number" min={0} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  )
+}
+
+function ShopTab({ s }: { s: AppState }) {
+  const [name, setName] = useState('')
+  const [cost, setCost] = useState(20)
+  const [tier, setTier] = useState<Tier>('instant')
+  return (
+    <div>
+      <div className="card">
+        <h2>学分规则</h2>
+        <div className="grid4">
+          <NumField label="完成单项任务" value={s.settings.taskCredit} onChange={(v) => update((d) => { d.settings.taskCredit = v })} />
+          <NumField label="完成全部任务" value={s.settings.baseCredit} onChange={(v) => update((d) => { d.settings.baseCredit = v })} />
+          <NumField label="连续 7 天奖励" value={s.settings.streakBonus} onChange={(v) => update((d) => { d.settings.streakBonus = v })} />
+          <NumField label="听写全对奖励" value={s.settings.dictationBonus} onChange={(v) => update((d) => { d.settings.dictationBonus = v })} />
+        </div>
+      </div>
+      <div className="card">
+        <h2>兑换商品</h2>
+        <div className="grid4">
+          <div><label>名称</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div><label>所需学分</label><input type="number" min={1} value={cost} onChange={(e) => setCost(Number(e.target.value))} /></div>
+          <div>
+            <label>层级</label>
+            <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
+              <option value="instant">即时小确幸</option>
+              <option value="privilege">特权体验</option>
+              <option value="big">大件目标</option>
+            </select>
+          </div>
+          <div style={{ alignSelf: 'end' }}>
+            <button
+              className="primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                if (!name.trim()) return
+                update((d) => d.products.push({ id: uid(), name: name.trim(), cost, tier, stock: 99, active: true }))
+                setName('')
+              }}
+            >
+              添加
+            </button>
+          </div>
+        </div>
+        <table style={{ marginTop: 12 }}>
+          <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            {s.products.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}</td>
+                <td>{p.cost}</td>
+                <td><span className={p.tier === 'big' ? 'chip coral' : 'chip'}>{TIER_LABEL[p.tier]}</span></td>
+                <td>
+                  <button onClick={() => update((d) => { const x = d.products.find((y) => y.id === p.id)!; x.active = !x.active })}>
+                    {p.active ? '上架中' : '已下架'}
+                  </button>
+                </td>
+                <td>
+                  <button
+                    className="ghost warn"
+                    onClick={() => { if (window.confirm(`删除「${p.name}」？`)) update((d) => { d.products = d.products.filter((x) => x.id !== p.id) }) }}
+                  >
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {s.products.length === 0 && <tr><td colSpan={5} className="muted">还没有商品。</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className="card">
+        <h2>积分流水（最近 20 条）</h2>
+        <table>
+          <thead><tr><th>孩子</th><th>变动</th><th>原因</th><th>时间</th></tr></thead>
+          <tbody>
+            {[...s.ledger].slice(-20).reverse().map((e) => {
+              const kid = s.kids.find((k) => k.id === e.kidId)
+              return (
+                <tr key={e.id}>
+                  <td>{kid ? kid.avatar + kid.name : '—'}</td>
+                  <td style={{ color: e.delta > 0 ? 'var(--teal)' : 'var(--red)' }}>{e.delta > 0 ? '+' : ''}{e.delta}</td>
+                  <td>{e.reason}{e.saved ? '（储蓄）' : ''}</td>
+                  <td className="muted">{new Date(e.ts).toLocaleString('zh-CN')}</td>
+                </tr>
+              )
+            })}
+            {s.ledger.length === 0 && <tr><td colSpan={4} className="muted">暂无流水。</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function ApproveTab({ s }: { s: AppState }) {
+  const pending = s.redemptions.filter((r) => r.status === 'pending')
+  const decided = s.redemptions.filter((r) => r.status !== 'pending').slice(-15).reverse()
+  const decide = (id: string, ok: boolean) =>
+    update((d) => {
+      const r = d.redemptions.find((x) => x.id === id)!
+      if (r.status !== 'pending') return
+      r.status = ok ? 'approved' : 'rejected'
+      r.decidedAt = Date.now()
+      if (ok) {
+        d.ledger.push({ id: uid(), kidId: r.kidId, ts: Date.now(), delta: -r.cost, reason: `兑换：${r.productName}` })
+        const p = d.products.find((x) => x.id === r.productId)
+        if (p) p.stock = Math.max(0, p.stock - 1)
+      }
+    })
+  return (
+    <div>
+      <div className="card">
+        <h2>待审批（{pending.length}）</h2>
+        {pending.length === 0 && <div className="empty">暂无待审批的兑换申请。</div>}
+        {pending.map((r) => {
+          const kid = s.kids.find((k) => k.id === r.kidId)
+          return (
+            <div key={r.id} className="task-item">
+              <div className="grow">
+                <b>{kid?.avatar} {kid?.name}</b> 申请兑换 <b>{r.productName}</b>
+                <div className="muted">{r.cost} 学分 · {new Date(r.ts).toLocaleString('zh-CN')}</div>
+              </div>
+              <button className="good" onClick={() => decide(r.id, true)}>批准并扣分</button>
+              <button className="ghost warn" onClick={() => decide(r.id, false)}>拒绝</button>
+            </div>
+          )
+        })}
+      </div>
+      <div className="card">
+        <h2>最近处理</h2>
+        <table>
+          <thead><tr><th>孩子</th><th>商品</th><th>学分</th><th>结果</th></tr></thead>
+          <tbody>
+            {decided.map((r) => {
+              const kid = s.kids.find((k) => k.id === r.kidId)
+              return (
+                <tr key={r.id}>
+                  <td>{kid?.avatar} {kid?.name}</td>
+                  <td>{r.productName}</td>
+                  <td>-{r.cost}</td>
+                  <td>{r.status === 'approved' ? <span className="chip teal">已批准</span> : <span className="chip red">已拒绝</span>}</td>
+                </tr>
+              )
+            })}
+            {decided.length === 0 && <tr><td colSpan={4} className="muted">暂无记录。</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+const EMPTY_ISE: IseConfig = { appId: '', apiKey: '', apiSecret: '' }
+
+function fmtTime(s?: string): string {
+  if (!s) return '—'
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+/**
+ * 跟读语音评测：凭证由管理员在云端统一配置。
+ * 普通家庭只看到状态，不需要（也看不到）密钥输入框；
+ * 管理员可配置云端凭证，并查看按家庭 / 孩子区分的评测使用次数。
+ */
+function IsePanel() {
+  const [status, setStatus] = useState({ signedIn: false, email: '', isAdmin: false })
+  const [meta, setMeta] = useState<CentralMeta | null>(null)
+  const [cached, setCached] = useState<CentralMeta | null>(null)
+  const [source, setSource] = useState<ConfigSource>('none')
+  const [draft, setDraft] = useState<IseConfig>(EMPTY_ISE)
+  const [open, setOpen] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [usage, setUsage] = useState<UsageRow[]>([])
+  const [usageBusy, setUsageBusy] = useState(false)
+  const [usageErr, setUsageErr] = useState('')
+
+  const refresh = async () => {
+    const st = await adminStatus()
+    setStatus(st)
+    setSource(await refreshCentralIseConfig())
+    const m = st.signedIn ? await fetchCentralIseConfig().catch(() => null) : null
+    setMeta(m)
+    setCached(readCentralCache())
+  }
+
+  useEffect(() => { refresh().catch(() => {}) }, [])
+  useEffect(() => {
+    const h = () => { refresh().catch(() => {}) }
+    window.addEventListener('auth-changed', h)
+    return () => window.removeEventListener('auth-changed', h)
+  }, [])
+
+  const loadUsage = async () => {
+    setUsageBusy(true)
+    setUsageErr('')
+    try {
+      setUsage(await fetchIseUsage())
+    } catch (e: any) {
+      setUsageErr(e?.message ?? '用量读取失败')
+    } finally {
+      setUsageBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (status.isAdmin) loadUsage()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.isAdmin])
+
+  const patch = (p: Partial<IseConfig>) => setDraft({ ...draft, ...p })
+  const requireDraft = (): IseConfig | null => {
+    const c = { appId: draft.appId.trim(), apiKey: draft.apiKey.trim(), apiSecret: draft.apiSecret.trim() }
+    if (!c.appId || !c.apiKey || !c.apiSecret) {
+      setErr('APPID / APIKey / APISecret 三个都要填（可先点「载入云端现有配置」）')
+      return null
+    }
+    return c
+  }
+
+  const saveCloud = async () => {
+    const c = requireDraft()
+    if (!c) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await saveCentralIseConfig(c)
+      await refresh()
+      setMsg('已保存到云端：所有设备登录后自动获取，孩子端跟读自动出分')
+    } catch (e: any) {
+      setErr(e?.message ?? '保存失败')
+    } finally { setBusy(false) }
+  }
+
+  const test = async () => {
+    const c = requireDraft()
+    if (!c) return
+    setBusy(true); setErr(''); setMsg('')
+    try { setMsg(await testIseConfig(c)) }
+    catch (e: any) { setErr(e?.message ?? '测试失败') }
+    finally { setBusy(false) }
+  }
+
+  const offCloud = async () => {
+    if (!window.confirm('确定关闭云端评测？所有设备都会回到「自己评一评」模式。')) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await disableCentralIseConfig()
+      await refresh()
+      setMsg('已关闭云端评测')
+    } catch (e: any) { setErr(e?.message ?? '关闭失败') }
+    finally { setBusy(false) }
+  }
+
+  const saveLocal = () => {
+    const c = requireDraft()
+    if (!c) return
+    saveLocalOverride(c)
+    setSource('local')
+    setMsg('已设为本机临时覆盖（仅这台设备生效，不上传云端）')
+    setErr('')
+  }
+
+  const backToCloud = async () => {
+    await clearLocalOverride()
+    await refresh()
+    setMsg('已取消本机覆盖，回到云端统一配置')
+  }
+
+  const uploadLocal = async () => {
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await uploadLocalToCloud()
+      await refresh()
+      setMsg('已把本机配置上传到云端：其他设备登录后会自动获取，无需再手填')
+    } catch (e: any) { setErr(e?.message ?? '上传失败') }
+    finally { setBusy(false) }
+  }
+
+  const localCfg = loadIseConfig()
+  const enabled = source === 'central' || source === 'local'
+  const chipText = enabled
+    ? (source === 'local' ? '已启用 · 本机临时覆盖' : '已启用 · 管理员统一配置')
+    : '未启用 · 用自评'
+
+  return (
+    <>
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div className="row" style={{ margin: 0 }}>
+            <h2 style={{ margin: 0 }}>🎧 跟读语音评测</h2>
+            <span className={enabled ? 'chip teal' : 'chip muted'}>{chipText}</span>
+          </div>
+          <button className="ghost" onClick={() => refresh().catch(() => {})}>刷新配置</button>
+        </div>
+
+        <p className="muted" style={{ marginTop: 10 }}>
+          凭证由管理员在云端统一配置，所有设备登录后自动生效，<b>不需要每台设备手填密钥</b>；
+          每次有效评测会按家庭和孩子记录使用次数。
+        </p>
+
+        <div className="advice" style={{ marginTop: 10 }}>
+          {enabled
+            ? `本机已生效${cached?.updatedAt ? `（云端更新于 ${fmtTime(cached.updatedAt)}）` : ''}，孩子端跟读会自动出分。`
+            : status.signedIn
+              ? '管理员还没有在云端开启评测，跟读暂时用「自己评一评」。'
+              : '还没登录云同步：请在上方「云同步」用家长邮箱登录，登录后会自动获取统一配置。'}
+        </div>
+
+        {enabled && source === 'local' && !meta && (
+          <p className="muted" style={{ marginTop: 8 }}>
+            注意：本机配置还没同步到云端，其他设备（如手机）暂时用不了评测，需管理员在后台点一次「一键上传到云端」。
+          </p>
+        )}
+
+        {!status.isAdmin && (
+          <p className="muted" style={{ marginTop: 8 }}>
+            当前账号：{status.email ? maskEmail(status.email) : '未登录'} · 配置由管理员维护，无需操作。
+          </p>
+        )}
+
+        {status.isAdmin && (
+          <>
+            <div className="row" style={{ marginTop: 10 }}>
+              <button className="ghost" onClick={() => setOpen(!open)}>{open ? '收起管理' : '⚙️ 管理员配置'}</button>
+              <span className="chip amber">管理员 · {maskEmail(status.email)}</span>
+            </div>
+
+            {open && (
+              <div style={{ marginTop: 10 }}>
+                <p className="muted">
+                  ① 打开 <b>xfyun.cn/services/ise</b>（语音评测产品页）→ 找到「新用户免费礼包」点 <b>立即领取</b>
+                  （个人实名认证送 1 万次 / 90 天），领取时选择绑定应用；
+                  ② 回到 <b>console.xfyun.cn</b> → 我的应用 → 顶部「服务认证信息」复制下面三个值。
+                  保存后写入云端全局配置表，仅管理员账号可修改。
+                </p>
+                {meta && (
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <span className="chip teal">云端已配置 · {fmtTime(meta.updatedAt)}</span>
+                    <button className="ghost" onClick={() => { setDraft(meta.cfg); setErr('') }}>载入云端现有配置</button>
+                  </div>
+                )}
+                {!meta && localCfg && (
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <span className="chip amber">本机已有配置 · 尚未上云</span>
+                    <button className="primary" onClick={uploadLocal} disabled={busy}>一键上传到云端</button>
+                  </div>
+                )}
+                <div className="grid2" style={{ marginTop: 8 }}>
+                  <div>
+                    <label>APPID</label>
+                    <input value={draft.appId} onChange={(e) => patch({ appId: e.target.value })} placeholder="例如 5f1a2b3c" />
+                  </div>
+                  <div>
+                    <label>APIKey</label>
+                    <input type="password" value={draft.apiKey} onChange={(e) => patch({ apiKey: e.target.value })} placeholder="32 位字符串" />
+                  </div>
+                </div>
+                <label>APISecret（写入云端，仅管理员可改）</label>
+                <input
+                  type="password"
+                  value={draft.apiSecret}
+                  onChange={(e) => patch({ apiSecret: e.target.value })}
+                  placeholder="32 位字符串"
+                />
+                <div className="row" style={{ marginTop: 10 }}>
+                  <button className="primary" onClick={saveCloud} disabled={busy}>{busy ? '处理中…' : '保存到云端（所有设备生效）'}</button>
+                  <button className="ghost" onClick={test} disabled={busy}>测试连接</button>
+                  <button className="ghost" onClick={saveLocal} disabled={busy}>仅本机临时覆盖</button>
+                  {source === 'local' && <button className="ghost" onClick={backToCloud}>取消本机覆盖</button>}
+                  {meta && <button className="ghost warn" onClick={offCloud} disabled={busy}>关闭云端评测</button>}
+                </div>
+                <p className="muted" style={{ marginTop: 6 }}>
+                  测试只校验密钥和服务开通状态，不录音。安全边界：讯飞要求浏览器直连 WebSocket，
+                  凭证仍会下发到已登录的浏览器；要做到密钥完全不出服务端，需要改成服务端代理。
+                </p>
+              </div>
+            )}
+          </>
+        )}
+
+        {msg && <p className="muted" style={{ marginTop: 8 }}>{msg}</p>}
+        {err && <p className="err">{err}</p>}
+      </div>
+
+      {status.isAdmin && <UsageCard rows={usage} busy={usageBusy} err={usageErr} onReload={loadUsage} />}
+    </>
+  )
+}
+
+/** 管理员用量看板：按家庭 / 孩子区分次数，账号脱敏 */
+function UsageCard({ rows, busy, err, onReload }: {
+  rows: UsageRow[]
+  busy: boolean
+  err: string
+  onReload: () => void
+}) {
+  const now = Date.now()
+  const startOfToday = new Date()
+  startOfToday.setHours(0, 0, 0, 0)
+  const weekAgo = now - 7 * 864e5
+  const todayCount = rows.filter((r) => r.created_at && new Date(r.created_at).getTime() >= startOfToday.getTime()).length
+  const weekCount = rows.filter((r) => r.created_at && new Date(r.created_at).getTime() >= weekAgo).length
+  const scores = rows.map((r) => Number(r.score)).filter((n) => Number.isFinite(n) && n > 0)
+  const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null
+
+  type Group = { family: string; kid: string; account: string; count: number; sum: number; n: number; last: string }
+  const groups = new Map<string, Group>()
+  for (const r of rows) {
+    const family = r.family_name || '未命名家庭'
+    const kid = r.kid_name || r.kid_id || '未知孩子'
+    const key = `${family}|${kid}`
+    const g = groups.get(key) ?? { family, kid, account: maskEmail(r.owner_email), count: 0, sum: 0, n: 0, last: '' }
+    g.count++
+    const sc = Number(r.score)
+    if (Number.isFinite(sc) && sc > 0) { g.sum += sc; g.n++ }
+    if (r.created_at && (!g.last || r.created_at > g.last)) g.last = r.created_at
+    groups.set(key, g)
+  }
+  const list = [...groups.values()].sort((a, b) => b.count - a.count)
+
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>📊 评测使用次数（管理员）</h2>
+        <button className="ghost" onClick={onReload} disabled={busy}>{busy ? '读取中…' : '刷新统计'}</button>
+      </div>
+      <div className="kpi">
+        <div className="kpi-cell"><div className="num">{rows.length}</div><div className="muted">累计有效评测</div></div>
+        <div className="kpi-cell"><div className="num">{todayCount}</div><div className="muted">今日</div></div>
+        <div className="kpi-cell"><div className="num">{weekCount}</div><div className="muted">近 7 天</div></div>
+        <div className="kpi-cell"><div className="num">{avg == null ? '—' : avg}<span className="sub"> 分</span></div><div className="muted">平均分</div></div>
+      </div>
+      <p className="muted" style={{ marginTop: 10 }}>
+        按家庭 / 孩子区分次数，账号已脱敏；统计基于最近 500 条记录。免费额度 500 次/日、1 万次/90 天，可对照讯飞控制台核对。
+      </p>
+      <table style={{ marginTop: 8 }}>
+        <thead><tr><th>家庭 / 孩子</th><th>账号</th><th>次数</th><th>平均分</th><th>最近一次</th></tr></thead>
+        <tbody>
+          {list.map((g) => (
+            <tr key={`${g.family}|${g.kid}`}>
+              <td>{g.family} · {g.kid}</td>
+              <td className="muted">{g.account}</td>
+              <td>{g.count}</td>
+              <td>{g.n ? Math.round(g.sum / g.n) : '—'}</td>
+              <td className="muted">{fmtTime(g.last)}</td>
+            </tr>
+          ))}
+          {list.length === 0 && (
+            <tr><td colSpan={5} className="muted">暂无记录。孩子完成一次带评分的跟读后，这里会出现数据。</td></tr>
+          )}
+        </tbody>
+      </table>
+      {err && <p className="err">{err}</p>}
+    </div>
+  )
+}
+
+function FamilyTab({ s }: { s: AppState }) {
+  const [name, setName] = useState('')
+  const [avatar, setAvatar] = useState('🐱')
+  const [pin, setPin] = useState('')
+  const AV = ['🐱', '🐶', '🐰', '🦊', '🐼', '🐯', '🐸', '🦉']
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify(getState(), null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `english-home-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+  const applyImport = (text: string) => {
+    try {
+      // 容错：去掉 BOM 与首尾空白（记事本保存、部分复制粘贴会带入）
+      const cleaned = text.replace(/^\uFEFF/, '').trim()
+      const parsed = JSON.parse(cleaned)
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.kids) || !parsed.settings) {
+        window.alert('这个文件不是本应用的备份数据（缺少 kids / settings 字段），请确认选对了文件。')
+        return
+      }
+      localStorage.setItem('english-home-v1', JSON.stringify(parsed))
+      window.location.reload()
+    } catch (e: any) {
+      window.alert(
+        'JSON 解析失败：' + (e?.message ?? '未知错误') +
+        '\n\n常见原因：复制时漏了开头或结尾。请改用「导出 JSON」下载的文件，通过「导入 JSON（选文件）」导入。',
+      )
+    }
+  }
+  const importJsonFile = () => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,application/json'
+    input.onchange = async () => {
+      const file = input.files?.[0]
+      if (!file) return
+      applyImport(await file.text())
+    }
+    input.click()
+  }
+  const importJsonPaste = () => {
+    const text = window.prompt('粘贴之前导出的 JSON（需完整，以 { 开头、} 结尾）：')
+    if (!text) return
+    applyImport(text)
+  }
+  return (
+    <div>
+      <SyncPanel />
+      <IsePanel />
+      <div className="card">
+        <h2>家庭成员</h2>
+        <table>
+          <thead><tr><th>孩子</th><th>可用 / 储蓄积分</th><th></th></tr></thead>
+          <tbody>
+            {s.kids.map((k) => {
+              const b = balanceOf(s, k.id)
+              return (
+                <tr key={k.id}>
+                  <td>{k.avatar} {k.name}</td>
+                  <td>{b.spendable} / {b.saved}</td>
+                  <td>
+                    <button
+                      className="ghost warn"
+                      onClick={() => { if (window.confirm(`删除孩子「${k.name}」？`)) update((d) => { d.kids = d.kids.filter((x) => x.id !== k.id); d.plans = d.plans.filter((p) => p.kidId !== k.id) }) }}
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <h2 style={{ marginTop: 16 }}>添加孩子</h2>
+        <div className="grid4">
+          <div><label>昵称</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div>
+            <label>头像</label>
+            <div className="avatar-pick">
+              {AV.map((a) => (
+                <span key={a} className={a === avatar ? 'on' : ''} onClick={() => setAvatar(a)}>{a}</span>
+              ))}
+            </div>
+          </div>
+          <div><label>PIN（选填）</label><input value={pin} onChange={(e) => setPin(e.target.value)} inputMode="numeric" placeholder="可留空" /></div>
+          <div style={{ alignSelf: 'end' }}>
+            <button
+              className="primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                if (!name.trim()) {
+                  window.alert('需要昵称')
+                  return
+                }
+                if (pin && !/^\d{4,6}$/.test(pin)) {
+                  window.alert('PIN 为 4-6 位数字（可留空）')
+                  return
+                }
+                const id = uid()
+                update((d) => {
+                  d.kids.push({ id, name: name.trim(), avatar, pin })
+                  d.plans.push({ kidId: id, ...DEFAULT_PLAN })
+                })
+                setName('')
+                setPin('')
+              }}
+            >
+              添加
+            </button>
+          </div>
+        </div>
+      </div>
+      <div className="card">
+        <h2>家庭名称</h2>
+        <input value={s.familyName} onChange={(e) => update((d) => { d.familyName = e.target.value })} />
+      </div>
+      <div className="card">
+        <h2>数据备份</h2>
+        <p className="muted">未登录云同步时，数据只保存在当前浏览器。换设备或清缓存前请先导出，或先登录云同步。</p>
+        <div className="row" style={{ marginTop: 10 }}>
+          <button className="primary" onClick={exportJson}>导出 JSON（下载文件）</button>
+          <button onClick={importJsonFile}>导入 JSON（选文件）</button>
+          <button className="ghost" onClick={importJsonPaste}>粘贴导入</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SyncPanel() {
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
+  const [sent, setSent] = useState<{ verificationId: string; isExistingUser: boolean } | null>(null)
+  const [signedIn, setSignedIn] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    currentSession().then((session) => setSignedIn(session?.user?.email ?? (session ? '已登录' : null)))
+  }, [])
+
+  const send = async () => {
+    setErr('')
+    setMsg('')
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      setErr('请输入正确的邮箱')
+      return
+    }
+    setBusy(true)
+    try {
+      const data = await sendLoginCode(email)
+      setSent({ verificationId: data.verificationId, isExistingUser: data.isExistingUser })
+      setMsg('验证码已发送，请查收邮箱')
+    } catch (e: any) {
+      setErr(e.message || '发送失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const verify = async () => {
+    if (!sent) return
+    setErr('')
+    setBusy(true)
+    try {
+      await verifyLoginCode(email, sent.verificationId, sent.isExistingUser, code)
+      const result = await syncOnLogin()
+      setSignedIn(email)
+      window.dispatchEvent(new CustomEvent('auth-changed'))
+      setMsg(result === 'pulled' ? '登录成功，已从云端恢复数据' : '登录成功，本地数据已上传云端')
+      setSent(null)
+      setCode('')
+    } catch (e: any) {
+      setErr(e.message || '登录失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const logout = async () => {
+    await signOut()
+    setSignedIn(null)
+    window.dispatchEvent(new CustomEvent('auth-changed'))
+    setMsg('已退出云同步，数据仍保留在本机')
+  }
+
+  const syncNow = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      await pushState(getState())
+      setMsg('已同步到云端')
+    } catch (e: any) {
+      setErr(e.message || '同步失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card">
+      <h2>☁️ 云同步</h2>
+      {signedIn ? (
+        <>
+          <p className="muted">已登录：{signedIn} · 数据改动后会自动同步（约 3 秒内）</p>
+          <div className="row" style={{ marginTop: 8 }}>
+            <button onClick={syncNow} disabled={busy}>立即同步</button>
+            <button className="ghost" onClick={logout}>退出登录</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="muted">用家长邮箱登录后，数据会同步到云端，手机、平板、其他电脑都能用同一份数据。</p>
+          {!sent ? (
+            <div className="row" style={{ marginTop: 10 }}>
+              <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 200 }} />
+              <button className="primary" onClick={send} disabled={busy}>获取验证码</button>
+            </div>
+          ) : (
+            <div className="row" style={{ marginTop: 10 }}>
+              <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="6 位验证码" style={{ width: 160 }} />
+              <button className="primary" onClick={verify} disabled={busy}>登录并同步</button>
+              <button className="ghost" onClick={() => { setSent(null); setCode(''); setMsg('') }}>重填邮箱</button>
+            </div>
+          )}
+        </>
+      )}
+      {msg && <p className="muted" style={{ marginTop: 8 }}>{msg}</p>}
+      {err && <p style={{ color: 'var(--red)', marginTop: 8 }}>{err}</p>}
+    </div>
+  )
+}

@@ -1,0 +1,909 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSyncExternalStore } from 'react'
+import { AppState, DayTask, DictationEntry, FollowEntry, Item, ItemProgress, Kid, Redemption, TaskKey } from '../types'
+import {
+  getState, subscribe, update, uid, today, ensureLog, balanceOf, streakOf, getLog, dueCount,
+  pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
+  recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
+} from '../store'
+import type { AnswerKind } from '../store'
+import { PronounceRow, speak, sleep, stopSpeaking, loadVoices, useRecorder } from './speech'
+import { evaluateSpeech, IseConfig, IseResult } from '../ise'
+import { resolveIseConfig, recordIseUsage } from '../centralIse'
+
+export function useAppState(): AppState {
+  return useSyncExternalStore(subscribe, getState)
+}
+
+const TIER_LABEL = { instant: '即时', privilege: '特权', big: '大件' } as const
+const TASK_ICON: Record<TaskKey, string> = { learn: '📖', review: '🔁', dictation: '✍️', follow: '🎤' }
+
+export default function KidApp({ kidId, onExit }: { kidId: string; onExit: () => void }) {
+  const s = useAppState()
+  const kid = s.kids.find((k) => k.id === kidId)
+
+  useEffect(() => {
+    loadVoices()
+  }, [])
+
+  if (!kid) {
+    return (
+      <div className="card empty">
+        账号不存在。<button onClick={onExit}>返回</button>
+      </div>
+    )
+  }
+  return (
+    <div>
+      <div className="topbar">
+        <h1>{kid.avatar} {kid.name} 的英语小屋</h1>
+        <button className="ghost" onClick={onExit}>切换身份</button>
+      </div>
+      <KidHome s={s} kid={kid} />
+    </div>
+  )
+}
+
+function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
+  const [tab, setTab] = useState<'today' | 'credits'>('today')
+  const [session, setSession] = useState<{ key: TaskKey; items: Item[] } | null>(null)
+  const date = today()
+  const log = getLog(s, kid.id, date)
+  const plan = planOf(s, kid.id)
+  const balance = balanceOf(s, kid.id)
+  const streak = streakOf(s, kid.id)
+  const due = dueCount(s, kid.id)
+
+  const tasks: DayTask[] = useMemo(() => {
+    const wanted: TaskKey[] = []
+    if (plan.newWords > 0) wanted.push('learn')
+    if (plan.reviewWords > 0) wanted.push('review')
+    if (plan.followCount > 0) wanted.push('follow')
+    if (plan.dictationWords > 0) wanted.push('dictation')
+    const base = log ? log.tasks.map((t) => ({ ...t })) : []
+    for (const key of wanted) {
+      if (!base.some((t) => t.key === key)) base.push({ key, label: taskLabel(key, plan), done: false })
+    }
+    return base
+  }, [log, plan.newWords, plan.reviewWords, plan.dictationWords])
+
+  const startTask = (key: TaskKey) => {
+    const items = key === 'learn'
+      ? pickLearnItems(s, kid.id, plan.newWords)
+      : key === 'review'
+        ? pickReviewItems(s, kid.id, plan.reviewWords)
+        : key === 'follow'
+          ? pickFollowItems(s, kid.id, plan.followCount)
+          : pickDictationItems(s, kid.id, plan.dictationWords)
+    if (items.length === 0) {
+      window.alert(
+        key === 'learn'
+          ? '没有新词可学了——请家长在后台添加内容，或所有单词都学完啦！'
+          : key === 'review'
+            ? '暂无需要复习的内容。'
+            : '还没有学过的词可以听写/跟读，先翻卡学几个吧。',
+      )
+      return
+    }
+    setSession({ key, items })
+  }
+
+  const markDone = (key: TaskKey) => {
+    update((d) => {
+      const k = d.kids.find((x) => x.id === kid.id)!
+      ensureLog(d, k, date)
+      completeTask(d, k, date, key, () => {})
+    })
+  }
+
+  const allDone = log?.allDone ?? false
+
+  return (
+    <div>
+      <div className="tabs">
+        <button className={tab === 'today' ? 'on' : ''} onClick={() => setTab('today')}>📅 今天</button>
+        <button className={tab === 'credits' ? 'on' : ''} onClick={() => setTab('credits')}>⭐ 我的学分</button>
+      </div>
+
+      {tab === 'today' && (
+        <>
+          <div className="card">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <h2>今天要做的事</h2>
+              <div>
+                {streak > 0 && <span className="flame">🔥 连续 {streak} 天</span>}
+                <span className="chip" style={{ marginLeft: 8 }}>⭐ {balance.spendable} 分</span>
+              </div>
+            </div>
+            {allDone && (
+              <div className="card" style={{ background: 'var(--teal-lt)', borderColor: '#bfe8d9', margin: '10px 0' }}>
+                🎉 今日完成！明天见～
+              </div>
+            )}
+            {tasks.length === 0 && <p className="muted">今天还没有安排任务，等家长设置学习计划。</p>}
+            <div style={{ marginTop: 10 }}>
+              {tasks.map((t) => (
+                <div key={t.key} className={'task-item' + (t.done ? ' done' : '')}>
+                  <div className="dot">{t.done ? '✓' : TASK_ICON[t.key]}</div>
+                  <div className="grow">
+                    <b>{t.label}</b>
+                    {t.done && <div className="muted">已完成</div>}
+                    {!t.done && t.key === 'review' && <div className="muted">今天到期 {due} 个</div>}
+                    {!t.done && t.key === 'follow' && <div className="muted">听原音 → 跟读 → 听自己</div>}
+                    {!t.done && t.key === 'dictation' && <div className="muted">听音写单词，写完拍照批改</div>}
+                  </div>
+                  <button className={t.done ? '' : 'primary'} disabled={t.done} onClick={() => startTask(t.key)}>
+                    {t.done ? '已完成' : '开始'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="card">
+            <h2>📋 怎么学</h2>
+            <p className="muted">
+              <b>翻卡</b>：看英文想中文，翻面检查，顺便点「听原音」「跟读」练发音。<br />
+              <b>复习</b>：系统按遗忘规律挑出该复习的词，越熟的词出现得越少。<br />
+              <b>听写</b>：听发音在纸上写，写完拍照给家长看，再把写的词输进去自动批改，写错的词会自动回到复习清单。
+            </p>
+          </div>
+        </>
+      )}
+
+      {tab === 'credits' && <CreditsTab s={s} kid={kid} />}
+
+      {session && (session.key === 'learn' || session.key === 'review') && (
+        <FlashSession
+          kidId={kid.id}
+          items={session.items}
+          onFinish={(items, known) => {
+            markDone(session.key)
+            setSession(null)
+            window.alert(`完成！本次认识 ${known}/${items.length} 个 🎉`)
+          }}
+          onClose={() => setSession(null)}
+        />
+      )}
+
+      {session?.key === 'follow' && (
+        <FollowSession
+          items={session.items}
+          kidId={kid.id}
+          kidName={kid.name}
+          familyName={s.familyName}
+          onFinish={(entries) => {
+            update((d) => {
+              const k = d.kids.find((x) => x.id === kid.id)!
+              ensureLog(d, k, date)
+              recordFollow(d, k.id, date, entries)
+              completeTask(d, k, date, 'follow', () => {})
+            })
+            setSession(null)
+            window.alert('跟读完成 ✓ 已记录，明天再练～')
+          }}
+          onClose={() => setSession(null)}
+        />
+      )}
+
+      {session?.key === 'dictation' && (
+        <DictationSession
+          items={session.items}
+          repeats={plan.dictationRepeats}
+          intervalSec={plan.playIntervalSec}
+          bonus={s.settings.dictationBonus}
+          onSubmit={(entries, allCorrect) => {
+            update((d) => {
+              const k = d.kids.find((x) => x.id === kid.id)!
+              const l = ensureLog(d, k, date)
+              recordDictation(d, k.id, date, entries)
+              if (allCorrect && d.settings.dictationBonus > 0) {
+                addCredits(d, k.id, d.settings.dictationBonus, '听写全对质量分')
+                l.creditsEarned += d.settings.dictationBonus
+              }
+              completeTask(d, k, date, 'dictation', () => {})
+            })
+          }}
+          onClose={() => setSession(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+function FlashSession({
+  kidId, items, onFinish, onClose,
+}: {
+  kidId: string
+  items: Item[]
+  onFinish: (items: Item[], knownCount: number) => void
+  onClose: () => void
+}) {
+  const [idx, setIdx] = useState(0)
+  const [flipped, setFlipped] = useState(false)
+  /** 本次会话的作答记录：用于回退改答案时撤销上一次记录，避免重复计分 */
+  const [answers, setAnswers] = useState<Map<string, { kind: AnswerKind; before: ItemProgress | null }>>(new Map())
+  const finished = idx >= items.length
+  const cur = items[Math.min(idx, items.length - 1)]
+  const knownCount = [...answers.values()].filter((a) => a.kind === 'known').length
+  const curAnswered = cur ? answers.get(cur.id) : undefined
+
+  useEffect(() => () => stopSpeaking(), [])
+
+  /** 找到 from 之后第一张还没答过的卡 */
+  const advance = (from: number, map: Map<string, unknown>) => {
+    let i = from
+    while (i < items.length && map.has(items[i].id)) i++
+    return i
+  }
+
+  const answer = (kind: AnswerKind) => {
+    const id = cur.id
+    const prev = answers.get(id)
+    let before: ItemProgress | null = null
+    update((d) => {
+      // 改答案：先撤销上一次的记录
+      if (prev) restoreProgress(d, kidId, id, prev.before)
+      before = snapshotProgress(d, kidId, id)
+      recordAnswer(d, kidId, id, kind)
+    })
+    const next = new Map(answers)
+    next.set(id, { kind, before })
+    setAnswers(next)
+    setFlipped(false)
+    stopSpeaking()
+    setIdx(advance(idx + 1, next))
+  }
+
+  const goPrev = () => {
+    stopSpeaking()
+    setFlipped(false)
+    setIdx((i) => Math.max(0, i - 1))
+  }
+
+  const goNext = () => {
+    stopSpeaking()
+    setFlipped(false)
+    const next = advance(idx + 1, answers)
+    if (next >= items.length && answers.size === 0) return
+    setIdx(next)
+  }
+
+  if (finished) {
+    const skipped = items.length - answers.size
+    return (
+      <div className="overlay">
+        <div className="modal flash-wrap">
+          <h2>本组完成！</h2>
+          <div className="score-big">{knownCount}/{items.length}</div>
+          <p className="muted">
+            认识 {knownCount} 个，再看看 {answers.size - knownCount} 个
+            {skipped > 0 ? `，跳过 ${skipped} 个（没计入复习，下次还会出现）` : '（已安排下次复习）'}
+          </p>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
+            <button className="ghost" onClick={() => setIdx(Math.max(0, items.length - 1))}>← 上一张回看</button>
+            <button className="primary" onClick={() => onFinish(items, knownCount)}>领取学分 ✓</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="overlay">
+      <div className="modal">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="chip">{idx + 1} / {items.length}</span>
+          <button className="ghost" onClick={onClose}>中途退出</button>
+        </div>
+        <div className="pbar"><div style={{ width: `${(idx / items.length) * 100}%` }} /></div>
+        <div className="flash-card" onClick={() => setFlipped(!flipped)}>
+          <div className="en">{cur.en}</div>
+          {flipped ? (
+            <>
+              {cur.ipa && <div className="muted">{cur.ipa}</div>}
+              <div className="zh">{cur.zh}</div>
+              {cur.example && (
+                <div className="muted" style={{ marginTop: 8 }}>
+                  {cur.example}
+                  {cur.exampleZh ? `（${cur.exampleZh}）` : ''}
+                </div>
+              )}
+              <div className="tip">想起来了吗？</div>
+            </>
+          ) : (
+            <div className="tip">点卡片翻面看中文 · 先听听发音</div>
+          )}
+        </div>
+        <PronounceRow text={cur.en} compact />
+
+        {curAnswered && (
+          <div className="marked">
+            这张已经记过了：{curAnswered.kind === 'known' ? '😀 认识' : '🤔 再看看'} · 可以重新选
+          </div>
+        )}
+
+        {flipped && (
+          <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
+            <button className="good" onClick={() => answer('known')}>😀 认识</button>
+            <button className="warn" onClick={() => answer('unsure')}>🤔 再看看</button>
+          </div>
+        )}
+
+        <div className="card-nav">
+          <button className="ghost" onClick={goPrev} disabled={idx === 0}>← 上一个</button>
+          <span className="muted">第 {idx + 1} / {items.length} 个</span>
+          <button className="ghost" onClick={goNext}>{curAnswered ? '下一个 →' : '跳过 →'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function FollowSession({
+  items, kidId, kidName, familyName, onFinish, onClose,
+}: {
+  items: Item[]
+  kidId: string
+  kidName: string
+  familyName: string
+  onFinish: (entries: FollowEntry[]) => void
+  onClose: () => void
+}) {
+  const [idx, setIdx] = useState(0)
+  const [scores, setScores] = useState<Map<string, 1 | 2 | 3>>(new Map())
+  const [results, setResults] = useState<Map<string, IseResult>>(new Map())
+  const [evalState, setEvalState] = useState<'off' | 'idle' | 'loading' | 'running' | 'done' | 'error'>('idle')
+  const [evalErr, setEvalErr] = useState('')
+  const rec = useRecorder()
+  // undefined = 正在向云端确认配置；null = 确认未启用；对象 = 可用
+  // 凭证由管理员在云端统一配置，各设备自动拉取，不需要本机手填
+  const [iseCfg, setIseCfg] = useState<IseConfig | null | undefined>(undefined)
+
+  useEffect(() => {
+    let alive = true
+    resolveIseConfig()
+      .then((cfg) => { if (alive) setIseCfg(cfg) })
+      .catch(() => { if (alive) setIseCfg(null) })
+    return () => { alive = false }
+  }, [])
+
+  const finished = idx >= items.length
+  const cur = items[Math.min(idx, items.length - 1)]
+
+  useEffect(() => () => stopSpeaking(), [])
+
+  const goTo = (i: number) => {
+    stopSpeaking()
+    rec.reset()
+    setEvalState('idle')
+    setEvalErr('')
+    setIdx(i)
+  }
+
+  // 录完自动评测：有凭证才跑，没有就继续用自评
+  useEffect(() => {
+    if (!rec.url || !rec.pcm) {
+      setEvalState('idle')
+      return
+    }
+    if (iseCfg === undefined) {
+      setEvalState('loading')
+      return
+    }
+    if (!iseCfg) {
+      setEvalState('off')
+      return
+    }
+    const item = items[idx]
+    if (!item) return
+    let alive = true
+    setEvalState('running')
+    setEvalErr('')
+    evaluateSpeech(iseCfg, { pcm: rec.pcm, text: item.en })
+      .then((r) => {
+        if (!alive) return
+        setResults((m) => new Map(m).set(item.id, r))
+        setScores((m) => new Map(m).set(item.id, r.total >= 85 ? 3 : r.total >= 70 ? 2 : 1))
+        setEvalState('done')
+        // 按家庭/孩子记一次有效评测；写入失败不影响孩子继续学习
+        recordIseUsage({ kidId, kidName, familyName, text: item.en, score: r.total }).catch(() => {})
+      })
+      .catch((e: any) => {
+        if (!alive) return
+        setEvalState('error')
+        setEvalErr(e?.message || '评测失败，可以先自己评一评')
+      })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rec.url, idx, iseCfg])
+
+  const rate = (v: 1 | 2 | 3) => {
+    const next = new Map(scores)
+    next.set(cur.id, v)
+    setScores(next)
+    goTo(idx + 1)
+  }
+
+  const skip = () => {
+    // 一个都没评就跳过到底，等于没练，不允许
+    if (idx + 1 >= items.length && scores.size === 0) return
+    goTo(idx + 1)
+  }
+
+  if (finished) {
+    const good = [...scores.values()].filter((v) => v === 3).length
+    const scored = [...results.values()]
+    const avg = scored.length ? scored.reduce((n, r) => n + r.total, 0) / scored.length : 0
+    const entries: FollowEntry[] = [...scores.entries()].map(([itemId, selfScore]) => ({
+      itemId, selfScore, score: results.get(itemId)?.total,
+    }))
+    return (
+      <div className="overlay">
+        <div className="modal flash-wrap">
+          <h2>跟读完成！</h2>
+          <div className="score-big">{scored.length ? avg.toFixed(0) : `${good}/${items.length}`}</div>
+          <p className="muted">
+            {scored.length
+              ? `系统评分平均 ${avg.toFixed(0)} 分 · 读得很好 ${good} 个`
+              : `读得很好 ${good} 个，其余的下次再练`}
+          </p>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
+            <button className="ghost" onClick={() => goTo(Math.max(0, items.length - 1))}>← 上一张回看</button>
+            <button className="primary" onClick={() => onFinish(entries)}>领取学分 ✓</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const chosen = scores.get(cur.id)
+  const result = results.get(cur.id)
+
+  return (
+    <div className="overlay">
+      <div className="modal">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="chip">{idx + 1} / {items.length}</span>
+          <button className="ghost" onClick={onClose}>中途退出</button>
+        </div>
+        <div className="pbar"><div style={{ width: `${(idx / items.length) * 100}%` }} /></div>
+
+        <div className="follow-card">
+          <div className="en">{cur.en}</div>
+          {cur.ipa && <div className="muted">{cur.ipa}</div>}
+          <div className="zh">{cur.zh}</div>
+          {cur.example && cur.type !== 'sentence' && <div className="muted">{cur.example}</div>}
+        </div>
+
+        <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
+          <button className="ghost" onClick={() => speak(cur.en, 0.82)}>🔊 听原音</button>
+          <button
+            className={rec.recording ? 'warn' : 'primary'}
+            onClick={() => (rec.recording ? rec.stop() : rec.start())}
+          >
+            {rec.recording ? `⏹ 停止 ${rec.seconds}s` : rec.url ? '🎤 重录' : '🎤 开始跟读'}
+          </button>
+        </div>
+        {rec.err && <div className="err">{rec.err}</div>}
+
+        {rec.url && !rec.recording && (
+          <>
+            <audio src={rec.url} controls autoPlay style={{ width: '100%', marginTop: 10 }} />
+
+            {evalState === 'loading' && (
+              <div className="scoring">☁️ 正在读取统一评测配置…</div>
+            )}
+
+            {evalState === 'running' && (
+              <div className="scoring">🎧 正在评分，稍等一下…</div>
+            )}
+
+            {evalState === 'done' && result && (
+              <>
+                <div className="score-live">
+                  <div className={scoreClass(result.total)}>
+                    <b>{result.total.toFixed(0)}</b><span>总分</span>
+                  </div>
+                  <div className={scoreClass(result.accuracy)}>
+                    <b>{result.accuracy.toFixed(0)}</b><span>准确度</span>
+                  </div>
+                  <div className={result.fluency == null ? '' : scoreClass(result.fluency)}>
+                    <b>{result.fluency == null ? '—' : result.fluency.toFixed(0)}</b><span>流利度</span>
+                  </div>
+                  <div className={result.integrity == null ? '' : scoreClass(result.integrity)}>
+                    <b>{result.integrity == null ? '—' : result.integrity.toFixed(0)}</b><span>完整度</span>
+                  </div>
+                </div>
+                {result.words.length > 1 && (
+                  <div className="word-chips">
+                    {result.words.map((w, i) => (
+                      <span key={`${w.word}-${i}`} className={`wc ${scoreClass(w.score)}`} title={dpHint(w.dp)}>
+                        {w.word}
+                        {w.dp === 16 ? ' ⚠️' : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="muted" style={{ textAlign: 'center', marginTop: 6 }}>
+                  {result.tip ??
+                    (result.total >= 85
+                      ? '读得很棒！'
+                      : result.total >= 70
+                        ? '基本对了，红色的词再读一遍'
+                        : '有几个词没读准，先听原音再试一次')}
+                </div>
+              </>
+            )}
+
+            {(evalState === 'off' || evalState === 'error') && (
+              <div className="score-ghost">
+                <div><b>—</b><span>准确度</span></div>
+                <div><b>—</b><span>流利度</span></div>
+                <div><b>—</b><span>完整度</span></div>
+              </div>
+            )}
+
+            {evalState === 'error' && <div className="err">{evalErr}</div>}
+            {evalState === 'off' && (
+              <div className="muted" style={{ textAlign: 'center', marginTop: 6 }}>
+                管理员还没开启统一评测（或本机还没登录云同步）· 先听听自己读的，自我评一评
+              </div>
+            )}
+
+            <div className="row" style={{ justifyContent: 'center', marginTop: 8 }}>
+              <button className={chosen === 3 ? 'good' : ''} onClick={() => rate(3)}>😀 读得很好</button>
+              <button className={chosen === 2 ? 'primary' : ''} onClick={() => rate(2)}>🙂 还行</button>
+              <button className={chosen === 1 ? 'warn' : 'ghost'} onClick={() => rate(1)}>😅 再练练</button>
+            </div>
+          </>
+        )}
+
+        {chosen && !rec.recording && (
+          <div className="marked">
+            {result ? `已按系统评分 ${result.total.toFixed(0)} 分记录，可以改评` : '这张已经评过了，可以重新录音再评'}
+          </div>
+        )}
+
+        <div className="card-nav">
+          <button className="ghost" onClick={() => goTo(Math.max(0, idx - 1))} disabled={idx === 0}>← 上一个</button>
+          <span className="muted">第 {idx + 1} / {items.length} 个</span>
+          <button className="ghost" onClick={skip}>{chosen ? '下一个 →' : '跳过 →'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function scoreClass(score: number): string {
+  if (score >= 80) return 'ok'
+  if (score >= 60) return 'mid'
+  return 'low'
+}
+
+function dpHint(dp: number): string {
+  if (dp === 16) return '漏读了'
+  if (dp === 32) return '多读了'
+  if (dp === 64) return '重复了'
+  if (dp === 128) return '读错了'
+  return ''
+}
+
+type DictStage = 'play' | 'check' | 'result'
+function DictationSession({
+  items, repeats, intervalSec, bonus, onSubmit, onClose,
+}: {
+  items: Item[]
+  repeats: number
+  intervalSec: number
+  bonus: number
+  onSubmit: (entries: DictationEntry[], allCorrect: boolean) => void
+  onClose: () => void
+}) {
+  const [stage, setStage] = useState<DictStage>('play')
+  const [cur, setCur] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [countdown, setCountdown] = useState(0)
+  const [answers, setAnswers] = useState<string[]>(() => items.map(() => ''))
+  const [photo, setPhoto] = useState<string | null>(null)
+  const [entries, setEntries] = useState<DictationEntry[]>([])
+  const stopRef = useRef(false)
+  const skipRef = useRef(false)
+
+  useEffect(() => () => {
+    stopRef.current = true
+    stopSpeaking()
+    if (photo) URL.revokeObjectURL(photo)
+  }, [])
+
+  /** 可被打断的等待，返回 true 表示被跳过/取消 */
+  const wait = async (sec: number) => {
+    let left = sec
+    setCountdown(Math.ceil(left))
+    while (left > 0) {
+      if (stopRef.current || skipRef.current) {
+        setCountdown(0)
+        return true
+      }
+      await sleep(200)
+      left -= 0.2
+      setCountdown(Math.max(0, Math.ceil(left)))
+    }
+    return false
+  }
+
+  const playAll = async () => {
+    stopRef.current = false
+    skipRef.current = false
+    setPlaying(true)
+    const times = Math.max(1, repeats)
+    for (let i = 0; i < items.length; i++) {
+      if (stopRef.current) break
+      setCur(i)
+      for (let r = 0; r < times; r++) {
+        if (stopRef.current) break
+        if (r > 0) {
+          const skipped = await wait(intervalSec)
+          if (stopRef.current) break
+          if (skipped) skipRef.current = false
+        }
+        await speak(items[i].en, 0.82)
+      }
+      if (i < items.length - 1) {
+        const skipped = await wait(intervalSec)
+        if (skipped) skipRef.current = false
+      }
+    }
+    setPlaying(false)
+    setCountdown(0)
+  }
+
+  const replayOne = async (i: number) => {
+    stopRef.current = true
+    setPlaying(false)
+    await speak(items[i].en, 0.82)
+  }
+
+  const stopPlay = () => {
+    stopRef.current = true
+    skipRef.current = true
+    stopSpeaking()
+    setPlaying(false)
+    setCountdown(0)
+  }
+
+  const submit = () => {
+    const built: DictationEntry[] = items.map((it, i) => ({
+      itemId: it.id,
+      expected: it.en,
+      answer: answers[i] ?? '',
+      correct: normalizeAnswer(answers[i] ?? '') === normalizeAnswer(it.en) && normalizeAnswer(it.en) !== '',
+    }))
+    setEntries(built)
+    const allCorrect = built.every((x) => x.correct)
+    onSubmit(built, allCorrect)
+    setStage('result')
+  }
+
+  if (stage === 'play') {
+    return (
+      <div className="overlay">
+        <div className="modal">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h2>✍️ 听写 · 第 {cur + 1} 个 / 共 {items.length} 个</h2>
+            <button className="ghost" onClick={onClose}>退出</button>
+          </div>
+          <p className="muted">准备好纸和笔，点下面开始。每个词读 {Math.max(1, repeats)} 遍，遍与遍之间隔 {intervalSec} 秒。</p>
+          <div className="dict-hero">
+            <div className="dict-num">{cur + 1}</div>
+            <div className="muted">
+              {playing ? (countdown > 0 ? `${countdown} 秒后读下一遍` : '正在读…') : '还没开始播放'}
+            </div>
+          </div>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            {!playing ? (
+              <button className="primary" onClick={playAll}>
+                {cur === 0 ? '▶ 开始播放' : '▶ 从第 1 个重新播放'}
+              </button>
+            ) : (
+              <button className="warn" onClick={stopPlay}>⏸ 暂停</button>
+            )}
+            <button className="ghost" onClick={() => replayOne(cur)}>🔊 再读第 {cur + 1} 个</button>
+          </div>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 14 }}>
+            {items.map((_, i) => (
+              <span key={i} className={'dot-num' + (i === cur ? ' on' : '')}>{i + 1}</span>
+            ))}
+          </div>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 16 }}>
+            <button onClick={() => { stopPlay(); setStage('check') }}>写完了，去批改 →</button>
+          </div>
+          <p className="muted" style={{ marginTop: 10 }}>
+            写不出来的就先空着，别偷看答案 —— 空着的会进复习清单，正合适。
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  if (stage === 'check') {
+    return (
+      <div className="overlay">
+        <div className="modal">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h2>📷 拍照 + 录入批改</h2>
+            <button className="ghost" onClick={onClose}>退出</button>
+          </div>
+          <label>拍照存档（可选，只用于回看，不上传）</label>
+          <input
+            type="file" accept="image/*" capture="environment"
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (f) setPhoto(URL.createObjectURL(f))
+            }}
+          />
+          {photo && <img src={photo} alt="听写纸" className="paper" />}
+          <p className="muted" style={{ marginTop: 10 }}>
+            按顺序把纸上写的词输进来（大小写、标点不影响判分）。留空按写错算。
+          </p>
+          {items.map((it, i) => (
+            <div key={it.id} className="dict-row">
+              <span className="dot-num">{i + 1}</span>
+              <input
+                value={answers[i]}
+                placeholder="你写的是…"
+                autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                onChange={(e) => setAnswers((a) => a.map((v, j) => (j === i ? e.target.value : v)))}
+              />
+              <button className="ghost" onClick={() => replayOne(i)}>🔊</button>
+            </div>
+          ))}
+          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+            <button className="ghost" onClick={() => setStage('play')}>← 回去再听</button>
+            <button className="primary" onClick={submit}>提交批改</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const right = entries.filter((e) => e.correct).length
+  const rate = entries.length ? Math.round((right / entries.length) * 100) : 0
+  return (
+    <div className="overlay">
+      <div className="modal">
+        <h2>批改结果</h2>
+        <div className="score-big">{rate}%</div>
+        <p className="muted" style={{ textAlign: 'center' }}>
+          写对 {right} / {entries.length} 个{rate === 100 && bonus > 0 ? ` · 全对，额外 +${bonus} 分 🎉` : ''}
+        </p>
+        <table>
+          <thead><tr><th>#</th><th>正确写法</th><th>你写的</th><th></th></tr></thead>
+          <tbody>
+            {entries.map((e, i) => (
+              <tr key={e.itemId}>
+                <td>{i + 1}</td>
+                <td><b>{e.expected}</b></td>
+                <td className={e.correct ? '' : 'wrong-text'}>{e.answer || '（空）'}</td>
+                <td>{e.correct ? '✅' : '❌'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted" style={{ marginTop: 8 }}>写错的词已经放进复习清单，过两天会再考你一次。</p>
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+          <button className="primary" onClick={onClose}>收下学分 ✓</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
+  const b = balanceOf(s, kid.id)
+  const [amount, setAmount] = useState(10)
+  const myRedemptions = s.redemptions.filter((r) => r.kidId === kid.id).slice(-8).reverse()
+
+  const doSave = (sign: 1 | -1) => {
+    const v = Math.max(1, Math.round(amount) || 0)
+    update((d) => {
+      const cur = balanceOf(d, kid.id)
+      if (sign === 1 && cur.spendable < v) {
+        window.alert('可用积分不够')
+        return
+      }
+      if (sign === -1 && cur.saved < v) {
+        window.alert('储蓄罐里没有这么多分')
+        return
+      }
+      addCredits(d, kid.id, sign * v, sign === 1 ? '存入储蓄罐' : '从储蓄罐取出', true)
+    })
+  }
+
+  const redeem = (p: { id: string; name: string; cost: number }) => {
+    if (b.total < p.cost) {
+      window.alert(`还差 ${p.cost - b.total} 分哦，继续加油！`)
+      return
+    }
+    if (!window.confirm(`用 ${p.cost} 学分兑换「${p.name}」？家长批准后扣分。`)) return
+    update((d) => {
+      d.redemptions.push({ id: uid(), kidId: kid.id, productId: p.id, productName: p.name, cost: p.cost, ts: Date.now(), status: 'pending' } as Redemption)
+    })
+    window.alert('申请已提交，等家长批准！')
+  }
+
+  return (
+    <div>
+      <div className="card">
+        <div className="pig">
+          <div className="cell">
+            <div className="num">{b.spendable}</div>
+            <div className="muted">可用积分</div>
+          </div>
+          <div className="cell teal">
+            <div className="num">{b.saved}</div>
+            <div className="muted">🏦 储蓄罐</div>
+          </div>
+          <div className="cell">
+            <div className="num">{b.total}</div>
+            <div className="muted">累计获得</div>
+          </div>
+        </div>
+        <div className="row">
+          <input
+            type="number" min={1} value={amount} style={{ width: 110 }}
+            onChange={(e) => setAmount(Number(e.target.value))}
+          />
+          <button onClick={() => doSave(1)}>存入储蓄</button>
+          <button className="ghost" onClick={() => doSave(-1)}>取出</button>
+        </div>
+        <p className="muted" style={{ marginTop: 6 }}>💡 把学分存进储蓄罐，攒大件更难忍住不花 —— 这就是"延迟满足"超能力。</p>
+      </div>
+
+      <div className="card">
+        <h2>🎁 兑换商店</h2>
+        <div className="grid2">
+          {s.products.filter((p) => p.active).map((p) => (
+            <div key={p.id} className="card" style={{ margin: 0 }}>
+              <b>{p.name}</b>
+              <div className="muted">{TIER_LABEL[p.tier as keyof typeof TIER_LABEL]} · {p.cost} 学分</div>
+              <div style={{ marginTop: 8 }}>
+                <button
+                  className={b.total >= p.cost ? 'primary' : ''}
+                  disabled={b.total < p.cost}
+                  style={{ width: '100%' }}
+                  onClick={() => redeem(p)}
+                >
+                  {b.total >= p.cost ? '申请兑换' : `还差 ${p.cost - b.total} 分`}
+                </button>
+              </div>
+            </div>
+          ))}
+          {s.products.filter((p) => p.active).length === 0 && (
+            <div className="empty">商店暂时空着，等家长上架好东西～</div>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>📨 我的兑换申请</h2>
+        <table>
+          <thead><tr><th>商品</th><th>学分</th><th>状态</th></tr></thead>
+          <tbody>
+            {myRedemptions.map((r) => (
+              <tr key={r.id}>
+                <td>{r.productName}</td>
+                <td>{r.cost}</td>
+                <td>
+                  {r.status === 'pending' && <span className="chip amber">等待家长批准</span>}
+                  {r.status === 'approved' && <span className="chip teal">已兑换 🎉</span>}
+                  {r.status === 'rejected' && <span className="chip red">被拒绝</span>}
+                </td>
+              </tr>
+            ))}
+            {myRedemptions.length === 0 && <tr><td colSpan={3} className="muted">还没有申请过。</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}

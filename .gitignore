@@ -1,0 +1,22 @@
+# 依赖与构建产物（换机器用 npm ci / npm run build 重建）
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 本机环境与密钥
+.env
+.env.*
+!.env.example
+*.local
+*.log
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# 测试产物
+playwright-report/
+test-results/

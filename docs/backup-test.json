@@ -1,0 +1,40 @@
+{
+  "version": 3,
+  "familyName": "Tad 家",
+  "parentPin": "1234",
+  "kids": [
+    {
+      "id": "666albr24zak",
+      "name": "小达",
+      "avatar": "🐱",
+      "pin": "1111"
+    }
+  ],
+  "units": [],
+  "items": [],
+  "plans": [
+    {
+      "kidId": "666albr24zak",
+      "newWords": 5,
+      "reviewWords": 5,
+      "dictationWords": 0,
+      "dictationRepeats": 2,
+      "playIntervalSec": 15,
+      "followCount": 3,
+      "dialogMinutes": 5
+    }
+  ],
+  "logs": [],
+  "progress": [],
+  "ledger": [],
+  "products": [],
+  "redemptions": [],
+  "dictations": [],
+  "follows": [],
+  "settings": {
+    "baseCredit": 10,
+    "taskCredit": 2,
+    "streakBonus": 5,
+    "dictationBonus": 3
+  }
+}
