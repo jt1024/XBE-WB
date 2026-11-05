@@ -59,14 +59,27 @@ export function planOf(s: AppState, kidId: string): Plan {
 }
 
 /**
- * 一次性迁移：CSV 批量导入产生过裸名字「Unit N」的自定义单元，
- * 实际是教科版（广州）教材单元 → 改名挂到教材命名下（幂等，每次启动检查）。
+ * 幂等迁移（每次启动检查）：
+ * 1. CSV 批量导入曾产生裸名字「Unit N」的自定义单元 → 改名挂到教材命名下；
+ * 2. CSV 自动创建的单元虽用了完整教材名，但没带 textbook/term 标记，
+ *    总览会把它当「自定义单元」重复显示 → 补齐教材字段。
  */
-function migrateBareUnits(s: AppState): boolean {
-  const re = /^Unit (\d+)$/
+function migrateUnits(s: AppState): boolean {
+  const bareRe = /^Unit (\d+)$/
+  const fullRe = /^教科版（广州）\s*(五年级|六年级)\s*(上册|下册)\s*·\s*(Unit \d+|Review)$/
   let changed = false
   for (const u of [...s.units]) {
-    const m = u.name.match(re)
+    if (!u.textbook) {
+      const f = u.name.match(fullRe)
+      if (f) {
+        u.textbook = '教科版（广州）'
+        u.grade = f[1]
+        u.term = f[2]
+        changed = true
+        continue
+      }
+    }
+    const m = u.name.match(bareRe)
     if (!m || u.textbook || !u.grade) continue
     const term = u.term || '上册'
     const newName = `教科版（广州） ${u.grade}${term} · Unit ${m[1]}`
@@ -95,7 +108,7 @@ export function load(): AppState {
         ...parsed,
         settings: { ...base.settings, ...(parsed.settings || {}) },
       }
-      if (migrateBareUnits(s)) save(s)
+      if (migrateUnits(s)) save(s)
       return s
     }
   } catch {

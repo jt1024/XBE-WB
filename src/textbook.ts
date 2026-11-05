@@ -3,30 +3,36 @@ export const TEXTBOOKS = ['教科版（广州）']
 export const TERMS = ['上册', '下册']
 
 /**
- * 教科版（广州）小学英语按 Module 1-6 组织，每个 Module 含 2 个 Unit，
- * 全册共 Unit 1-12（另有 Module 7 为复习模块，不含新词）。
+ * 2024 年版《义务教育教科书·英语》五年级上册（教育科学出版社）。
+ * 全册为 Unit 1-7 + 1 个 Review（Let's Go Camping!），
+ * 书末另有 Word List（p93-96）与 Chunks and Sentence Stems（p97-101）两个附录。
+ * 注意：早期版本曾按旧教材误设为 Unit 1-12，标题也取自另一套教材，已按课本目录校正。
  * 应用内单元粒度与课本 Unit 对齐，选词/录入都按 Unit。
  */
-export const MODULES = Array.from({ length: 12 }, (_, i) => `Unit ${i + 1}`)
+export const MODULES = [
+  ...Array.from({ length: 7 }, (_, i) => `Unit ${i + 1}`),
+  'Review',
+]
 
-/** 课本单元标题（逐步补全；未收录的年级/学期只显示 Unit N） */
+/** 课本目录标题（五年级上册，2024 版） */
 export const UNIT_TITLES: Record<string, string> = {
-  '五年级|上册|Unit 1': "What's your hobby?",
-  '五年级|上册|Unit 2': 'His hobby is drawing',
-  '五年级|上册|Unit 3': 'I can swim very fast',
-  '五年级|上册|Unit 4': 'Can you do my homework?',
-  '五年级|上册|Unit 5': 'Where is Ben?',
-  '五年级|上册|Unit 6': 'At the weekend',
-  '五年级|上册|Unit 7': 'Do you want coffee or tea?',
-  '五年级|上册|Unit 8': "Let's have both",
-  '五年级|上册|Unit 9': 'It smells delicious',
-  '五年级|上册|Unit 10': 'Different tastes',
-  '五年级|上册|Unit 11': "What's the weather like today?",
-  '五年级|上册|Unit 12': 'Four seasons in one day',
+  '五年级|上册|Unit 1': 'Learn Words in Chunks',
+  '五年级|上册|Unit 2': "It's for Everybody",
+  '五年级|上册|Unit 3': 'Best Friends Forever',
+  '五年级|上册|Unit 4': 'Here Comes a Typhoon!',
+  '五年级|上册|Unit 5': 'A Trip to Harbin',
+  '五年级|上册|Unit 6': 'Space Travel',
+  '五年级|上册|Unit 7': 'Make a Bird Feeder',
+  '五年级|上册|Review': "Let's Go Camping!",
 }
 
 export function unitTitle(grade: string, term: string, module: string): string | undefined {
   return UNIT_TITLES[`${grade}|${term}|${module}`]
+}
+
+/** 从完整单元名中取出「Unit N」或「Review」，用于查课本标题 */
+export function unitKey(name: string): string | undefined {
+  return name.match(/(Unit \d+|Review)$/)?.[1]
 }
 
 export function unitName(grade: string, textbook: string, term: string, module: string) {

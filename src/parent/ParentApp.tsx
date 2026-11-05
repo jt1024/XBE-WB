@@ -10,7 +10,7 @@ import {
   uploadLocalToCloud, fetchIseUsage, maskEmail,
 } from '../centralIse'
 import type { CentralMeta, ConfigSource, UsageRow } from '../centralIse'
-import { TEXTBOOKS, MODULES, unitName, unitTitle } from '../textbook'
+import { TEXTBOOKS, MODULES, unitName, unitTitle, unitKey } from '../textbook'
 import {
   currentSession, sendLoginCode, verifyLoginCode, syncOnLogin, signOut, schedulePush, pushState,
 } from '../cloudSync'
@@ -80,7 +80,7 @@ function unitCardMeta(c: UnitCardData) {
   }
 }
 
-/** 单元总览：课本 Unit 1-12 一卡一单元（空单元也列出，方便整册录入）；自定义单元只显示有内容的 */
+/** 单元总览：课本 Unit 1-7 + Review 一卡一单元（空单元也列出，方便整册录入）；自定义单元只显示有内容的 */
 function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => void }) {
   const combos = Array.from(new Set(s.units.filter((u) => u.textbook).map((u) => `${u.grade}|${u.term || '上册'}`)))
   const comboList = ['五年级|上册', ...combos.filter((c) => c !== '五年级|上册')]
@@ -116,8 +116,8 @@ function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => 
 
   const renderCard = (c: UnitCardData) => {
     const { words, phrases, sentences, missIpa, missExample } = unitCardMeta(c)
-    const m = c.name.match(/(Unit \d+)$/)
-    const title = m ? unitTitle(c.grade, c.term, m[1]) : undefined
+    const key = unitKey(c.name)
+    const title = key ? unitTitle(c.grade, c.term, key) : undefined
     const gaps = missIpa + missExample
     return (
       <button key={c.name} className="unit-card" onClick={() => open(c)}>
@@ -188,9 +188,9 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
   }
 
   const unitItems = s.items.filter((i) => i.unitId === unitId)
-  const m = unit.name.match(/(Unit \d+)$/)
-  const title = m ? unitTitle(unit.grade, unit.term || '上册', m[1]) : undefined
-  const unitDisplayName = title ? `${m![1]} ${title}` : unit.name
+  const key = unitKey(unit.name)
+  const title = key ? unitTitle(unit.grade, unit.term || '上册', key) : undefined
+  const unitDisplayName = title && key ? `${key} ${title}` : unit.name
 
   const lines = raw
     .split(/\r?\n/)
@@ -264,7 +264,14 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         let id = unitMap.get(targetName)
         if (!id) {
           id = uid()
-          d.units.push({ id, name: targetName, grade: unit.grade, subject: 'english', order: d.units.length + 1 })
+          // 用完整教材名导入时，自动建为教材单元（否则总览会当成自定义单元重复显示）
+          const f = targetName.match(/^教科版（广州）\s*(五年级|六年级)\s*(上册|下册)\s*·\s*(Unit \d+|Review)$/)
+          d.units.push({
+            id, name: targetName,
+            grade: f?.[1] ?? unit.grade,
+            subject: 'english', order: d.units.length + 1,
+            ...(f ? { textbook: '教科版（广州）', term: f[2] } : {}),
+          })
           unitMap.set(targetName, id)
         }
         // 同单元内同名词条：更新第一条（支持补音标/例句），其余视为重复清理

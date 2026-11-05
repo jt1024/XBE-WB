@@ -100,6 +100,22 @@ npm run dev     # http://127.0.0.1:5173/
 
 > 仓库请设为**私有**：内含 `publishableKey`、管理员邮箱、`docs/` 界面截图与教材词表。若公司电脑不允许把代码推到外部托管，可先「拷贝源码目录（排除 `node_modules/`、`dist/`）+ 网盘」一次性搬运，落地后仍建议补建 Git 仓库。
 
+## 教材内容与整册导入
+
+课本为 2024 版《义务教育教科书·英语》五年级上册（教育科学出版社），目录是 **Unit 1-7 + Review**，书末两个附录：Word List（p93-96）、Chunks and Sentence Stems（p97-101）。`src/textbook.ts` 按此维护 `MODULES` 与课本标题。
+
+| 文件 | 对应附录 | 条数 |
+|---|---|---|
+| **`docs/textbook-full.csv`** | 整册合并、单表头（**导入用这个**） | 227 条 |
+| `docs/textbook-wordlist-full.csv` | Word List | 99 个单词（含音标、例句、翻译） |
+| `docs/textbook-chunks-full.csv` | Chunks and Sentence Stems | 128 条（72 词组 + 56 句型；词组配例句，句型配同类句型） |
+
+导入方法：打开 `docs/textbook-full.csv` 全选复制 → 家长后台「内容管理」→ 任选一个单元 →「CSV 批量导入」→ 粘贴到**该卡片内的输入框** → 点「导入」。CSV 每行自带完整单元名，会自动分发到 Unit 1-7 和 Review；同单元同名会更新而非重复新增，已导入过的 Unit 1-4 单词不会变多。
+
+改数据请编辑 `scripts/gen-textbook-csv.mjs` 后重跑 `node scripts/gen-textbook-csv.mjs`（它会读入早期两份 CSV 并重新生成上表三个文件）。
+
+> 早期版本曾把教材误设为 Unit 1-12、并用了另一套课本标题，已按目录页校正；`TEXTBOOKS` 名称保持不变，因为它是已导入数据的单元名主键。
+
 ## 常用冒烟脚本（scripts/）
 
 ```bash
@@ -107,6 +123,7 @@ node scripts/smoke.mjs          # 基础流程
 node scripts/smoke-ise.mjs      # 孩子端跟读评测链路
 node scripts/smoke-central.mjs  # 集中配置/管理员面板
 node scripts/smoke-restore.mjs  # 邮箱恢复流程
+node scripts/smoke-textbook.mjs # 整册 CSV 导入 + 单元结构回归
 node scripts/check-online.mjs   # 线上可用性
 ```
 

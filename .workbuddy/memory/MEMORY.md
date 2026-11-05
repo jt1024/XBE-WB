@@ -13,11 +13,12 @@
 - 智能补全在 `src/ai.ts`：OpenAI 兼容 LLM 自动分类 word / phrase / sentence。DeepSeek Key 存本机 localStorage `english-ai-config`，换设备要重填。
 
 ## 内容管理约定
-- 教材：教科版（广州）五年级上册，Unit 1-12，`src/textbook.ts` 含 `UNIT_TITLES`。
+- 教材：2024 版《义务教育教科书·英语》五年级上册（教育科学出版社），目录只有 **Unit 1-7 + Review（Let's Go Camping!）**。早期误设 Unit 1-12、标题取自另一套教材，已按目录页校正；`src/textbook.ts` 含 `MODULES`(8 项) / `UNIT_TITLES` / `unitKey`。`TEXTBOOKS` 名称不改——它是已导入数据的单元名主键。
+- 整册内容已齐：**导入用 `docs/textbook-full.csv`**（227 条、单表头）；分附录版为 `docs/textbook-wordlist-full.csv`（Word List p93-96，99 词，含音标例句翻译）、`docs/textbook-chunks-full.csv`（Chunks p97-101，128 条 = 72 词组 + 56 句型，词组配例句、句型配同类句型）。全选复制粘贴一次即可，同名更新不重复。由 `scripts/gen-textbook-csv.mjs` 生成（读入早期两份 CSV + 内嵌新增数据），改数据改脚本重跑；`scripts/smoke-textbook.mjs` 做端到端回归。
 - CSV 协议 7 列：`单元,类型,英文,中文,音标,例句,例句翻译`；含英文逗号的字段用引号包裹；单元列留空归当前单元；同单元同名英文（忽略大小写）更新而非新增。
 - 工作流：用户发教材截图 → 整理成 CSV → 在单元详情粘贴导入。词组要配例句，例句要配同类句型，可无音标。
-- 内容管理 A+C：单元总览（Unit 1-12 卡片：条数 / 类型分布 / 完整度）→ 单元详情（快速添加 / CSV 高级导入 / 词条表 / 表格底部清空本单元）。
-- 已录：`docs/wordlist-unit1-4-full.csv`（51 词，含音标例句）、`docs/wordlist-unit1-3-phrases.csv`（56 条词组 / 句型）。Unit 4-12 待用户发截图继续录，目标是整册一次性录完。
+- 内容管理 A+C：单元总览（Unit 1-7 + Review 卡片：条数 / 类型分布 / 完整度）→ 单元详情（快速添加 / CSV 高级导入 / 词条表 / 表格底部清空本单元）。CSV 自动建的单元若用完整教材名会补齐 textbook/term，避免总览重复显示为「自定义单元」。
+- 待核对：Word List p95 的 hotel / photo / ride 印在无单元标签的浅黄小框里，按底色与 Unit 6 一致归入 Unit 6；若课本确认为 Unit 5，改 CSV 第一列即可。
 
 ## 发布与域名
 - 线上：`https://kids-english-home.app.workbuddy.host/?sharecode=3ON7DDCKUO`（链接必须带 sharecode）。
