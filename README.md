@@ -94,7 +94,7 @@ npm run dev     # http://127.0.0.1:5173/
 | 词条、学习进度、PIN、学分 | 浏览器 localStorage / 云端 `family_state` | 用同一邮箱 OTP 登录，云同步自动恢复；建议先在原机器导出一次 JSON 备份 |
 | 讯飞评测凭证 | 云端 `app_settings` | 登录后自动拉取，无需重填 |
 | DeepSeek / 智能补全 Key | 本机 localStorage `english-ai-config` | 需在新机器重新填写 |
-| 发布关联 | `.workbuddy/applications.yaml` 的 `locator` | 已随仓库提交；发布按本地目录关联应用，换机器后重新发布前先确认复用同一个 appId |
+| 发布关联 | `.workbuddy/applications.yaml` 的 `locator` | 已随仓库提交；发布按本地目录关联应用，换机器后重新发布前先确认复用同一个 appId。`.genie` 应用卡含本机绝对路径，已排除不进仓库 |
 
 > 仓库请设为**私有**：内含 `publishableKey`、管理员邮箱、`docs/` 界面截图与教材词表。若公司电脑不允许把代码推到外部托管，可先「拷贝源码目录（排除 `node_modules/`、`dist/`）+ 网盘」一次性搬运，落地后仍建议补建 Git 仓库。
 

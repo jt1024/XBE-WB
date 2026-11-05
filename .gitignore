@@ -17,6 +17,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# 本机应用卡（含绝对路径，每台机器各自生成）
+*.genie
+
 # 测试产物
 playwright-report/
 test-results/
