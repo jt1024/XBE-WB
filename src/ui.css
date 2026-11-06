@@ -244,6 +244,24 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 
 .chip.muted { background: #f1f0f8; color: var(--tx2); }
 
+/* 单元冲刺向导 */
+.field { margin-top: 14px; }
+.field > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.field select { width: 100%; }
+.seg { display: flex; flex-wrap: wrap; gap: 8px; }
+.seg button {
+  flex: 1 1 auto; min-width: 120px; padding: 9px 10px; border-radius: 12px;
+  border: 1px solid var(--line); background: #fff; color: var(--tx2); cursor: pointer; font-size: 14px;
+}
+.seg button.on { background: var(--purple); color: #fff; border-color: var(--purple); font-weight: 600; }
+.unit-checks { display: flex; flex-wrap: wrap; gap: 8px; }
+.unit-checks .uc {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: #fff; cursor: pointer; font-size: 14px; user-select: none;
+}
+.unit-checks .uc.on { background: var(--teal-lt); border-color: var(--teal); color: var(--teal); font-weight: 600; }
+.unit-checks .uc input { accent-color: var(--teal); }
+
 /* 链接式操作 */
 .link { color: var(--purple); cursor: pointer; font-weight: 600; margin-left: 4px; }
 .link:hover { text-decoration: underline; }
@@ -278,7 +296,26 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 }
 .pin-remember input { width: auto; padding: 0; margin: 0; border: none; }
 
-/* 单元总览卡片（内容管理两级结构） */
+/* 教材总览：按教材折叠的分组头 + 单元卡片（内容管理两级结构） */
+.tb-group { margin-top: 10px; }
+.tb-group-head {
+  width: 100%;
+  display: flex; align-items: center; gap: 10px;
+  text-align: left;
+  padding: 10px 12px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line); color: var(--tx);
+  transition: border-color .15s, background .15s;
+}
+.tb-group-head:hover { border-color: var(--purple); background: var(--purple-lt); }
+.tb-group-head[aria-expanded="true"] { border-color: var(--purple); }
+.tb-caret { font-size: 13px; color: var(--tx2); transition: transform .15s; }
+.tb-caret.on { transform: rotate(90deg); }
+.tb-group-title { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.tb-group-title b { font-size: 14px; font-weight: 600; }
+.tb-group-title .muted { font-size: 12px; }
+.tb-group-hint { font-size: 12px; white-space: nowrap; }
+@media (max-width: 520px) { .tb-group-hint { display: none; } }
+
 .unit-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -302,4 +339,55 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
   border-color: var(--primary, #7c6cf0);
   box-shadow: 0 4px 14px rgba(124, 108, 240, .15);
   transform: translateY(-1px);
+}
+
+/* 学习笔记（P1） */
+.note-sub { background: var(--purple-lt); border-color: #d9d6f5; }
+.note-card { padding: 14px 16px; }
+.note-text {
+  white-space: pre-wrap; word-break: break-word;
+  margin-top: 8px; padding: 10px 12px;
+  background: #faf9ff; border-radius: 10px; line-height: 1.7;
+}
+.note-history { padding: 4px 0; border-top: 1px dashed var(--line); }
+.note-timeline { border-left: 2px solid var(--line); margin-left: 8px; padding-left: 14px; }
+.note-timeline > .card { position: relative; }
+.note-timeline > .card::before {
+  content: ''; position: absolute; left: -19px; top: 20px;
+  width: 8px; height: 8px; border-radius: 50%; background: var(--purple);
+}
+.src-badge { font-size: 11px; padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
+.src-badge.official { background: var(--teal-lt); color: var(--teal); }
+.src-badge.parent { background: var(--amber-lt); color: var(--amber); }
+.note-inline { margin-top: 6px; font-size: 12px; padding: 5px 8px; min-width: 130px; }
+
+/* P2 成长：家庭内榜 / 个人最佳曲线 / 单元闯关地图 / 每周一页 */
+.empty-note { margin-top: 10px; padding: 14px 16px; border-radius: 10px; background: #faf9ff; color: var(--tx2); font-size: 13px; }
+.pk-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.pk-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.pk-word { min-width: 140px; flex: 1; }
+.pk-scores { display: flex; gap: 8px; flex-wrap: wrap; }
+.pk-score { padding: 4px 10px; border-radius: 99px; background: #f1f0f8; font-size: 13px; }
+.pk-score.win { background: var(--teal-lt); color: var(--teal); }
+.stage-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; }
+.stage { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.stage.current { border-color: var(--purple); box-shadow: 0 0 0 2px var(--purple-lt); }
+.stage.cleared { background: var(--teal-lt); }
+.stage.boss { border-color: var(--amber); }
+.stage-head, .stage-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.stage-title { margin: 4px 0 8px; font-size: 12px; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-bar { height: 8px; border-radius: 99px; background: #f1f0f8; overflow: hidden; margin: 8px 0 6px; }
+.stage-bar > div { height: 100%; background: var(--purple); }
+.stage.cleared .stage-bar > div { background: var(--teal); }
+.stage-foot { font-size: 12px; }
+.stage-state.ok { color: var(--teal); }
+.weekly-kid { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.weekly-kid h3 { font-weight: 500; margin: 0 0 4px; }
+.weekly-lines { margin-top: 12px; font-size: 13px; line-height: 1.9; color: var(--tx2); }
+.weekly-sign { margin-top: 20px; }
+@media print {
+  body * { visibility: hidden; }
+  .weekly-page, .weekly-page * { visibility: visible; }
+  .weekly-page { position: absolute; left: 0; top: 0; width: 100%; border: none; box-shadow: none; }
+  .no-print { display: none !important; }
 }

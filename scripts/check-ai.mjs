@@ -73,6 +73,7 @@ try {
   await page.getByRole('button', { name: '完成初始化' }).click()
   await enterParent(page)
   await page.getByRole('button', { name: '内容管理' }).click()
+  await page.locator('.tb-group-head').first().click() // 教材总览默认折叠，先展开第一本
   await page.getByRole('button', { name: /^Unit 1 / }).first().click()
   await page.getByText('快速添加').waitFor()
   console.log('✓ 快速添加界面渲染')

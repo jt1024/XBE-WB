@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
-import { AppState, DayTask, DictationEntry, FollowEntry, Item, ItemProgress, Kid, Redemption, TaskKey } from '../types'
+import { AppState, DayTask, DictationEntry, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, UnitSprint } from '../types'
 import {
   getState, subscribe, update, uid, today, ensureLog, balanceOf, streakOf, getLog, dueCount,
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
   recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
+  itemsForUnits, recordSprintExposure, upsertSprint, removeSprint,
 } from '../store'
 import type { AnswerKind } from '../store'
 import { PronounceRow, speak, sleep, stopSpeaking, loadVoices, useRecorder } from './speech'
 import { evaluateSpeech, IseConfig, IseResult } from '../ise'
 import { resolveIseConfig, recordIseUsage } from '../centralIse'
+import { TEXTBOOK_DEFS, textbookById } from '../textbook'
+import { NotesTab, NoteComposer } from './Notes'
+import GrowthTab from './Growth'
 
 export function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState)
@@ -45,14 +49,21 @@ export default function KidApp({ kidId, onExit }: { kidId: string; onExit: () =>
 }
 
 function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
-  const [tab, setTab] = useState<'today' | 'credits'>('today')
+  const [tab, setTab] = useState<'today' | 'credits' | 'notes' | 'growth' | 'sprint'>('today')
   const [session, setSession] = useState<{ key: TaskKey; items: Item[] } | null>(null)
+  const [composer, setComposer] = useState<{ item?: Item } | null>(null)
   const date = today()
   const log = getLog(s, kid.id, date)
   const plan = planOf(s, kid.id)
   const balance = balanceOf(s, kid.id)
   const streak = streakOf(s, kid.id)
   const due = dueCount(s, kid.id)
+  // 家长授权范围 + 孩子当前选中的教材，决定 pick*Items 从哪本教材取词
+  const allowed = kid.textbookIds?.length ? kid.textbookIds : TEXTBOOK_DEFS.map((t) => t.id)
+  const activeId = kid.activeTextbookId && allowed.includes(kid.activeTextbookId)
+    ? kid.activeTextbookId
+    : allowed[0]
+  const activeDef = textbookById(activeId)
 
   const tasks: DayTask[] = useMemo(() => {
     const wanted: TaskKey[] = []
@@ -100,9 +111,62 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
 
   return (
     <div>
+      <div className="card">
+        <div className="row" style={{ margin: 0, gap: 10, flexWrap: 'wrap' }}>
+          <b>📚 当前教材</b>
+          {allowed.length > 1 ? (
+            <select
+              value={activeId}
+              aria-label="选择学习教材"
+              style={{ width: 'auto' }}
+              onChange={(e) => {
+                const v = e.target.value
+                update((d) => {
+                  const k = d.kids.find((x) => x.id === kid.id)
+                  if (k) { k.activeTextbookId = v; k.activeUnit = undefined }
+                })
+                setSession(null)
+              }}
+            >
+              {TEXTBOOK_DEFS.filter((t) => allowed.includes(t.id)).map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+          ) : (
+            <span>{textbookById(activeId)?.name ?? activeId}</span>
+          )}
+          {activeDef && (
+            <>
+              <b>📖 学习单元</b>
+              <select
+                value={kid.activeUnit && activeDef.units.includes(kid.activeUnit) ? kid.activeUnit : ''}
+                aria-label="选择学习单元"
+                style={{ width: 'auto' }}
+                onChange={(e) => {
+                  const v = e.target.value
+                  update((d) => {
+                    const k = d.kids.find((x) => x.id === kid.id)
+                    if (k) k.activeUnit = v || undefined
+                  })
+                  setSession(null)
+                }}
+              >
+                <option value="">整本教材</option>
+                {activeDef.units.map((u) => (
+                  <option key={u} value={u}>{u}</option>
+                ))}
+              </select>
+            </>
+          )}
+          <span className="muted">今天的任务从这里取词</span>
+        </div>
+      </div>
       <div className="tabs">
         <button className={tab === 'today' ? 'on' : ''} onClick={() => setTab('today')}>📅 今天</button>
         <button className={tab === 'credits' ? 'on' : ''} onClick={() => setTab('credits')}>⭐ 我的学分</button>
+        <button className={tab === 'notes' ? 'on' : ''} onClick={() => setTab('notes')}>📝 我的笔记</button>
+        <button className={tab === 'growth' ? 'on' : ''} onClick={() => setTab('growth')}>🎯 成长</button>
+        <button className={tab === 'sprint' ? 'on' : ''} onClick={() => setTab('sprint')}>🚀 冲刺</button>
       </div>
 
       {tab === 'today' && (
@@ -151,11 +215,25 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
       )}
 
       {tab === 'credits' && <CreditsTab s={s} kid={kid} />}
+      {tab === 'notes' && <NotesTab s={s} kid={kid} onNew={() => setComposer({})} />}
+      {tab === 'growth' && <GrowthTab s={s} kid={kid} />}
+      {tab === 'sprint' && <SprintPanel s={s} kid={kid} activeId={activeId} allowed={allowed} />}
+
+      {composer && (
+        <NoteComposer
+          s={s}
+          kid={kid}
+          presetItem={composer.item}
+          onClose={() => setComposer(null)}
+          onSaved={() => setTab('notes')}
+        />
+      )}
 
       {session && (session.key === 'learn' || session.key === 'review') && (
         <FlashSession
           kidId={kid.id}
           items={session.items}
+          onNote={(item) => setComposer({ item })}
           onFinish={(items, known) => {
             markDone(session.key)
             setSession(null)
@@ -210,13 +288,257 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   )
 }
 
+/* ===== 单元冲刺（P2）：多选同教材 Unit，一次过完，独立于每日任务 ===== */
+
+const SPRINT_TYPE_LABEL: Record<ItemType, string> = { word: '单词', phrase: '词组', sentence: '例句' }
+
+function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; activeId: string; allowed: string[] }) {
+  const mySprints = (s.sprints ?? []).filter((x) => x.kidId === kid.id && !x.finishedAt)
+  const [wizard, setWizard] = useState<{
+    textbookId: string; unitNames: string[]; mode: 'all' | 'review'; typeFilter: ItemType[]
+  } | null>(null)
+  const [sprint, setSprint] = useState<UnitSprint | null>(null)
+
+  if (sprint) {
+    return <SprintSession s={s} kid={kid} sprint={sprint} setSprint={setSprint} onClose={() => setSprint(null)} />
+  }
+  if (wizard) {
+    return (
+      <SprintWizard
+        s={s}
+        kid={kid}
+        activeId={activeId}
+        allowed={allowed}
+        init={wizard}
+        onStart={(sp) => { setSprint(sp); setWizard(null) }}
+        onCancel={() => setWizard(null)}
+      />
+    )
+  }
+  return (
+    <div>
+      <div className="card">
+        <h2>🚀 单元冲刺</h2>
+        <p className="muted">
+          想一天学完或复习完一整个（或多个）单元？多选单元，一口气过完。
+          冲刺只更新记忆进度，<b>不计入今日任务、不发放学分、不影响连续打卡</b>。
+        </p>
+      </div>
+      {mySprints.map((sp) => {
+        const def = textbookById(sp.textbookId)
+        const total = itemsForUnits(s, kid.id, sp.textbookId, sp.unitNames, sp.typeFilter, sp.mode).length
+        const done = sp.doneItemIds.length
+        const pct = total ? Math.round((done / total) * 100) : 0
+        return (
+          <div className="card" key={sp.id}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <b>{def?.name ?? sp.textbookId}</b> · {sp.unitNames.join('、')}
+                <div className="muted">{done}/{total} 条已过关 · {sp.mode === 'review' ? '单元自测' : '整单元过一遍'}</div>
+              </div>
+              <button
+                className="ghost warn"
+                onClick={() => { if (window.confirm('放弃这次冲刺的进度？')) update((d) => removeSprint(d, sp.id)) }}
+              >
+                放弃
+              </button>
+            </div>
+            <div className="pbar"><div style={{ width: `${pct}%` }} /></div>
+            <button className="primary" onClick={() => setSprint(sp)}>继续（{done}/{total}）</button>
+          </div>
+        )
+      })}
+      <div className="card">
+        <button className="primary" onClick={() => setWizard({ textbookId: activeId, unitNames: [], mode: 'all', typeFilter: ['word', 'phrase', 'sentence'] })}>
+          ＋ 新建冲刺
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function SprintWizard({
+  s, kid, activeId, allowed, init, onStart, onCancel,
+}: {
+  s: AppState; kid: Kid; activeId: string; allowed: string[]
+  init: { textbookId: string; unitNames: string[]; mode: 'all' | 'review'; typeFilter: ItemType[] }
+  onStart: (sp: UnitSprint) => void
+  onCancel: () => void
+}) {
+  const [textbookId, setTextbookId] = useState(init.textbookId)
+  const def = textbookById(textbookId)
+  const [unitNames, setUnitNames] = useState<string[]>(init.unitNames)
+  const [mode, setMode] = useState<'all' | 'review'>(init.mode)
+  const [typeFilter, setTypeFilter] = useState<ItemType[]>(init.typeFilter)
+
+  const toggleUnit = (u: string) => setUnitNames((prev) => (prev.includes(u) ? prev.filter((x) => x !== u) : [...prev, u]))
+  const toggleType = (t: ItemType) => setTypeFilter((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]))
+  const count = def ? itemsForUnits(s, kid.id, textbookId, unitNames, typeFilter, mode).length : 0
+  const canStart = unitNames.length > 0 && typeFilter.length > 0
+  const books = TEXTBOOK_DEFS.filter((t) => allowed.includes(t.id))
+
+  return (
+    <div className="overlay">
+      <div className="modal">
+        <h2>新建单元冲刺</h2>
+        <div className="field">
+          <label>教材（冲刺不跨教材）</label>
+          <select value={textbookId} onChange={(e) => { setTextbookId(e.target.value); setUnitNames([]) }}>
+            {books.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>选择单元（可多选，限同一本教材）</label>
+          <div className="unit-checks">
+            {(def?.units ?? []).map((u) => (
+              <label key={u} className={'uc' + (unitNames.includes(u) ? ' on' : '')}>
+                <input type="checkbox" checked={unitNames.includes(u)} onChange={() => toggleUnit(u)} />
+                <span>{u}</span>
+              </label>
+            ))}
+          </div>
+          <div className="muted" style={{ marginTop: 4 }}>已选 {unitNames.length} 个单元（切换教材会清空选择）</div>
+        </div>
+        <div className="field">
+          <label>玩法</label>
+          <div className="seg">
+            <button className={mode === 'all' ? 'on' : ''} onClick={() => setMode('all')}>整单元过一遍（含没学过的）</button>
+            <button className={mode === 'review' ? 'on' : ''} onClick={() => setMode('review')}>只看学过的（单元自测 / 过关）</button>
+          </div>
+        </div>
+        <div className="field">
+          <label>内容类型</label>
+          <div className="seg">
+            {(['word', 'phrase', 'sentence'] as ItemType[]).map((t) => (
+              <button key={t} className={typeFilter.includes(t) ? 'on' : ''} onClick={() => toggleType(t)}>{SPRINT_TYPE_LABEL[t]}</button>
+            ))}
+          </div>
+        </div>
+        <div className="muted">本次共 {count} 条 {count === 0 && '（请至少选 1 个单元和 1 种类型）'}</div>
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 10, gap: 8 }}>
+          <button className="ghost" onClick={onCancel}>取消</button>
+          <button
+            className="primary"
+            disabled={!canStart}
+            onClick={() => {
+              const sp: UnitSprint = {
+                id: uid(), kidId: kid.id, textbookId, unitNames, mode, typeFilter, doneItemIds: [], createdAt: Date.now(),
+              }
+              update((d) => upsertSprint(d, sp))
+              onStart(sp)
+            }}
+          >
+            开始冲刺（{count} 条）
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SprintSession({
+  s, kid, sprint, setSprint, onClose,
+}: {
+  s: AppState; kid: Kid; sprint: UnitSprint
+  setSprint: (sp: UnitSprint) => void
+  onClose: () => void
+}) {
+  const all = useMemo(
+    () => itemsForUnits(s, kid.id, sprint.textbookId, sprint.unitNames, sprint.typeFilter, sprint.mode),
+    [s, kid.id, sprint.textbookId, sprint.unitNames.join('|'), sprint.typeFilter.join('|'), sprint.mode],
+  )
+  const total = all.length
+  const remaining = all.filter((i) => !sprint.doneItemIds.includes(i.id))
+  const [idx, setIdx] = useState(0)
+  const [flipped, setFlipped] = useState(false)
+  const doneCount = total - remaining.length
+  const finished = remaining.length === 0
+  const cur = remaining[Math.min(idx, Math.max(0, remaining.length - 1))]
+
+  useEffect(() => () => stopSpeaking(), [])
+
+  const answer = (kind: AnswerKind) => {
+    if (!cur || sprint.doneItemIds.includes(cur.id)) return
+    const next: UnitSprint = { ...sprint, doneItemIds: [...new Set([...sprint.doneItemIds, cur.id])] }
+    update((d) => {
+      recordSprintExposure(d, kid.id, cur.id, kind)
+      upsertSprint(d, next)
+    })
+    setSprint(next)
+    setFlipped(false)
+    stopSpeaking()
+    setIdx((i) => Math.min(i + 1, Math.max(0, remaining.length - 1)))
+  }
+
+  if (finished) {
+    return (
+      <div className="overlay">
+        <div className="modal flash-wrap">
+          <h2>单元过关！🎉</h2>
+          <div className="score-big">{doneCount}/{total}</div>
+          <p className="muted">
+            {sprint.unitNames.join('、')} 已经全部过一遍，记忆进度已更新。
+            注意：这不影响今天的任务，明天按遗忘规律该复习的词照常会出现。
+          </p>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button className="primary" onClick={() => { update((d) => removeSprint(d, sprint.id)); onClose() }}>完成</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="overlay">
+      <div className="modal">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="chip">{doneCount}/{total}</span>
+          <button className="ghost" onClick={onClose}>中途退出（进度已保存）</button>
+        </div>
+        <div className="pbar"><div style={{ width: `${total ? (doneCount / total) * 100 : 0}%` }} /></div>
+        <div className="flash-card" onClick={() => setFlipped(!flipped)}>
+          <div className="en">{cur?.en}</div>
+          {flipped ? (
+            <>
+              {cur?.ipa && <div className="muted">{cur.ipa}</div>}
+              <div className="zh">{cur?.zh}</div>
+              {cur?.example && (
+                <div className="muted" style={{ marginTop: 8 }}>
+                  {cur.example}
+                  {cur.exampleZh ? `（${cur.exampleZh}）` : ''}
+                </div>
+              )}
+              <div className="tip">想起来了吗？</div>
+            </>
+          ) : (
+            <div className="tip">点卡片翻面看中文 · 先听听发音</div>
+          )}
+        </div>
+        <PronounceRow text={cur?.en ?? ''} compact />
+        {flipped && (
+          <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
+            <button className="good" onClick={() => answer('known')}>😀 认识</button>
+            <button className="warn" onClick={() => answer('unsure')}>🤔 再看看</button>
+          </div>
+        )}
+        <div className="card-nav">
+          <button className="ghost" disabled={idx === 0} onClick={() => { setFlipped(false); setIdx((i) => Math.max(0, i - 1)) }}>← 上一个</button>
+          <span className="muted">第 {doneCount + 1} / {total} 个（含已过关）</span>
+          <button className="ghost" onClick={() => { if (!flipped) setFlipped(true); else { setFlipped(false); setIdx((i) => Math.min(i + 1, Math.max(0, remaining.length - 1))) } }}>{flipped ? '下一个 →' : '看答案 →'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function FlashSession({
-  kidId, items, onFinish, onClose,
+  kidId, items, onFinish, onClose, onNote,
 }: {
   kidId: string
   items: Item[]
   onFinish: (items: Item[], knownCount: number) => void
   onClose: () => void
+  onNote?: (item: Item) => void
 }) {
   const [idx, setIdx] = useState(0)
   const [flipped, setFlipped] = useState(false)
@@ -315,6 +637,9 @@ function FlashSession({
           )}
         </div>
         <PronounceRow text={cur.en} compact />
+        <div className="row" style={{ justifyContent: 'center', marginTop: 4 }}>
+          <button className="ghost" onClick={() => onNote?.(cur)}>📝 记一句 · 这个词的想法</button>
+        </div>
 
         {curAnswered && (
           <div className="marked">

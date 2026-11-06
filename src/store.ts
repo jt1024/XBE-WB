@@ -1,4 +1,5 @@
-import { AppState, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, Kid, LedgerEntry, Plan, TaskKey } from './types'
+import { AppState, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
+import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId } from './textbook'
 
 const KEY = 'english-home-v1'
 export const DEFAULT_PLAN: Omit<Plan, 'kidId'> = {
@@ -48,6 +49,7 @@ export function defaultState(): AppState {
     redemptions: [],
     dictations: [],
     follows: [],
+    sprints: [],
     settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
   }
 }
@@ -60,29 +62,30 @@ export function planOf(s: AppState, kidId: string): Plan {
 
 /**
  * 幂等迁移（每次启动检查）：
- * 1. CSV 批量导入曾产生裸名字「Unit N」的自定义单元 → 改名挂到教材命名下；
- * 2. CSV 自动创建的单元虽用了完整教材名，但没带 textbook/term 标记，
- *    总览会把它当「自定义单元」重复显示 → 补齐教材字段。
+ * 1. 完整教材名（任意一本已登记教材）但缺 textbook / textbookId / term 标记 → 按登记表补齐，
+ *    否则总览会把它当「自定义单元」重复显示；
+ * 2. CSV 早期导入产生过裸名字「Unit N」的自定义单元 → 改名挂到默认教材下。
+ * 识别规则来自登记表，不再写死「教科版（广州）(五年级|六年级)」。
  */
 function migrateUnits(s: AppState): boolean {
   const bareRe = /^Unit (\d+)$/
-  const fullRe = /^教科版（广州）\s*(五年级|六年级)\s*(上册|下册)\s*·\s*(Unit \d+|Review)$/
+  const def = textbookById(DEFAULT_TEXTBOOK_ID)!
   let changed = false
   for (const u of [...s.units]) {
-    if (!u.textbook) {
-      const f = u.name.match(fullRe)
-      if (f) {
-        u.textbook = '教科版（广州）'
-        u.grade = f[1]
-        u.term = f[2]
+    const hit = findTextbookByUnitName(u.name)
+    if (hit) {
+      if (u.textbookId !== hit.id || u.textbook !== hit.shortName || u.grade !== hit.grade || u.term !== hit.term) {
+        u.textbookId = hit.id
+        u.textbook = hit.shortName
+        u.grade = hit.grade
+        u.term = hit.term
         changed = true
-        continue
       }
+      continue
     }
     const m = u.name.match(bareRe)
     if (!m || u.textbook || !u.grade) continue
-    const term = u.term || '上册'
-    const newName = `教科版（广州） ${u.grade}${term} · Unit ${m[1]}`
+    const newName = def.unitPrefix + `Unit ${m[1]}`
     const existing = s.units.find((x) => x.name === newName && x.id !== u.id)
     changed = true
     if (existing) {
@@ -90,8 +93,25 @@ function migrateUnits(s: AppState): boolean {
       s.units = s.units.filter((x) => x.id !== u.id)
     } else {
       u.name = newName
-      u.textbook = '教科版（广州）'
-      u.term = term
+      u.textbookId = def.id
+      u.textbook = def.shortName
+      u.term = def.term
+    }
+  }
+  return changed
+}
+
+/** 老孩子没有教材字段：默认学第一本教材，授权范围给全部教材（两个孩子都能选） */
+function migrateKids(s: AppState): boolean {
+  let changed = false
+  for (const k of s.kids) {
+    if (!k.activeTextbookId) {
+      k.activeTextbookId = DEFAULT_TEXTBOOK_ID
+      changed = true
+    }
+    if (!k.textbookIds || k.textbookIds.length === 0) {
+      k.textbookIds = TEXTBOOK_DEFS.map((t) => t.id)
+      changed = true
     }
   }
   return changed
@@ -108,7 +128,10 @@ export function load(): AppState {
         ...parsed,
         settings: { ...base.settings, ...(parsed.settings || {}) },
       }
-      if (migrateUnits(s)) save(s)
+      let dirty = migrateUnits(s)
+      if (migrateKids(s)) dirty = true
+      if (migrateSprints(s)) dirty = true
+      if (dirty) save(s)
       return s
     }
   } catch {
@@ -144,7 +167,12 @@ export function update(fn: (s: AppState) => void) {
 
 export function replaceState(next: AppState) {
   const base = defaultState()
-  current = { ...base, ...next, settings: { ...base.settings, ...(next.settings || {}) } }
+  current = {
+    ...base,
+    ...next,
+    sprints: Array.isArray(next.sprints) ? next.sprints : [],
+    settings: { ...base.settings, ...(next.settings || {}) },
+  }
   save(current)
   listeners.forEach((l) => l())
 }
@@ -221,14 +249,43 @@ const unitOrder = (s: AppState) => {
   return (a: Item, b: Item) => (m.get(a.unitId) ?? 999) - (m.get(b.unitId) ?? 999) || a.createdAt - b.createdAt
 }
 
+/**
+ * 孩子当前学习范围内可见的词条。
+ * 家长可授权多本教材（textbookIds），孩子端切换 activeTextbookId 决定当前只学哪一本；
+ * 未登记教材的自定义单元归入默认教材，避免升级后旧词条凭空消失。
+ * 所有 pick* / dueCount 都必须走这里，否则两个孩子会混用同一个词池。
+ */
+export function scopedItems(s: AppState, kidId: string): Item[] {
+  const kid = s.kids.find((k) => k.id === kidId)
+  const allowed = kid?.textbookIds?.length ? kid.textbookIds : TEXTBOOK_DEFS.map((t) => t.id)
+  const active = kid?.activeTextbookId
+  const scope = new Set(active && allowed.includes(active) ? [active] : allowed)
+  // 需求 4.1：孩子还能在指定教材里只学某一个 Unit。单元名必须来自登记表，
+  // 换教材后残留的旧单元名会被忽略（退回整本），不会让孩子面对一个空词池。
+  const activeDef = textbookById(active)
+  const wantUnit = kid?.activeUnit && activeDef?.units.includes(kid.activeUnit)
+    ? activeDef.unitPrefix + kid.activeUnit
+    : undefined
+  const unitIds = new Set(
+    s.units
+      .filter((u) => {
+        const tid = unitTextbookId(u)
+        if (!(tid ? scope.has(tid) : scope.has(DEFAULT_TEXTBOOK_ID))) return false
+        return wantUnit ? u.name === wantUnit : true
+      })
+      .map((u) => u.id),
+  )
+  return s.items.filter((i) => unitIds.has(i.unitId))
+}
+
 export function pickLearnItems(s: AppState, kidId: string, n: number): Item[] {
   const learned = new Set(s.progress.filter((p) => p.kidId === kidId && p.seen > 0).map((p) => p.itemId))
-  return s.items.filter((i) => !learned.has(i.id)).sort(unitOrder(s)).slice(0, Math.max(0, n))
+  return scopedItems(s, kidId).filter((i) => !learned.has(i.id)).sort(unitOrder(s)).slice(0, Math.max(0, n))
 }
 
 /** 到期复习：已到 dueAt 的优先（早到期在前），不够再用未到期的按最近到期补 */
 export function pickReviewItems(s: AppState, kidId: string, n: number): Item[] {
-  const byId = new Map(s.items.map((i) => [i.id, i]))
+  const byId = new Map(scopedItems(s, kidId).map((i) => [i.id, i]))
   const limit = endOfToday()
   const pros = s.progress.filter((p) => p.kidId === kidId && p.seen > 0 && byId.has(p.itemId))
   const due = pros
@@ -243,7 +300,7 @@ export function pickReviewItems(s: AppState, kidId: string, n: number): Item[] {
 /** 今天到期的复习词数（含从未调度过的旧数据） */
 export function dueCount(s: AppState, kidId: string): number {
   const limit = endOfToday()
-  const ids = new Set(s.items.map((i) => i.id))
+  const ids = new Set(scopedItems(s, kidId).map((i) => i.id))
   return s.progress.filter((p) => p.kidId === kidId && p.seen > 0 && ids.has(p.itemId) && (p.dueAt ?? 0) <= limit).length
 }
 
@@ -318,7 +375,7 @@ export function restoreProgress(s: AppState, kidId: string, itemId: string, snap
 }
 
 export function pickDictationItems(s: AppState, kidId: string, n: number): Item[] {
-  const byId = new Map(s.items.map((i) => [i.id, i]))
+  const byId = new Map(scopedItems(s, kidId).map((i) => [i.id, i]))
   const limit = endOfToday()
   const pros = s.progress.filter((p) => p.kidId === kidId && p.seen > 0 && byId.has(p.itemId))
   // 听写优先写"该复习的词"，其次最久没碰的词
@@ -355,8 +412,9 @@ export function recordDictation(s: AppState, kidId: string, date: string, entrie
 /** 跟读素材：优先句子/词组（练语流），其次单词；都从学过的词里挑，不够才放宽 */
 export function pickFollowItems(s: AppState, kidId: string, n: number): Item[] {
   const learnedIds = new Set(s.progress.filter((p) => p.kidId === kidId && p.seen > 0).map((p) => p.itemId))
-  const pool = s.items.filter((i) => learnedIds.has(i.id))
-  const source = pool.length >= n ? pool : s.items
+  const all = scopedItems(s, kidId)
+  const pool = all.filter((i) => learnedIds.has(i.id))
+  const source = pool.length >= n ? pool : all
   const limit = endOfToday()
   const ranked = source
     .map((item) => {
@@ -411,8 +469,91 @@ export function completeTask(s: AppState, kid: Kid, date: string, key: TaskKey, 
 
 /* ---------------- 报告统计 ---------------- */
 
+/**
+ * 报告口径：按教材取词条。不传 textbookId 时返回全部，保持历史汇总口径不变。
+ * 未登记教材的自定义单元与 scopedItems 一致，归入默认教材，旧词条不会凭空消失。
+ */
+export function itemsForTextbook(s: AppState, textbookId?: string): Item[] {
+  if (!textbookId) return s.items
+  const unitIds = new Set(
+    s.units
+      .filter((u) => (unitTextbookId(u) ?? DEFAULT_TEXTBOOK_ID) === textbookId)
+      .map((u) => u.id),
+  )
+  return s.items.filter((i) => unitIds.has(i.unitId))
+}
+
+/* ---------------- 单元冲刺（P2，独立于每日任务 / DailyLog） ---------------- */
+
+/** 旧数据 / 云端整包可能缺 sprints 字段，读前确保是数组 */
+export function migrateSprints(s: AppState): boolean {
+  if (!Array.isArray(s.sprints)) { s.sprints = []; return true }
+  return false
+}
+
+/**
+ * 冲刺选词：按教材 + 多个单元 + 类型过滤，并按单元在登记表里的顺序排序。
+ * mode='review' 只取孩子已经见过（seen>0）的词，用于「单元自测 / 过关」；
+ * mode='all' 取全部（含未学的），用于「整单元过一遍」。
+ */
+export function itemsForUnits(
+  s: AppState, kidId: string, textbookId: string, unitNames: string[], typeFilter: ItemType[], mode: 'all' | 'review',
+): Item[] {
+  const def = textbookById(textbookId)
+  const prefix = def?.unitPrefix ?? ''
+  // 冲刺存的 unitNames 是登记表里的短名（如 'Unit 1'），单元名带教材前缀，需还原再匹配
+  const fullNames = new Set(unitNames.map((u) => prefix + u))
+  const types = new Set(typeFilter)
+  const unitIndex = new Map((def?.units ?? []).map((u, i) => [prefix + u, i]))
+  const seen = new Set(
+    s.progress.filter((p) => p.kidId === kidId && p.seen > 0).map((p) => p.itemId),
+  )
+  const unitNameById = new Map(s.units.map((u) => [u.id, u.name]))
+  return s.units
+    .filter((u) => fullNames.has(u.name) && (unitTextbookId(u) ?? DEFAULT_TEXTBOOK_ID) === textbookId)
+    .flatMap((u) => s.items.filter((i) => i.unitId === u.id))
+    .filter((i) => types.has(i.type))
+    .filter((i) => mode === 'all' || seen.has(i.id))
+    .sort((a, b) => {
+      const ia = unitIndex.get(unitNameById.get(a.unitId) ?? '') ?? 999
+      const ib = unitIndex.get(unitNameById.get(b.unitId) ?? '') ?? 999
+      return ia - ib
+    })
+}
+
+/**
+ * 冲刺写 SM-2 进度：更新 seen / known / wrong / lastAt，并做间隔调度。
+ * 但与「今天任务」不同：未到期的词不往前移动 dueAt，避免「一天过完整个单元
+ * → 明天大量已学词同时到期 → 超出每日复习上限」的复习雪崩。新词与已到期词照常调度。
+ * 不在此处发放学分 / 写 DailyLog / 动连续打卡（由调用方保证不调 completeTask）。
+ */
+export function recordSprintExposure(s: AppState, kidId: string, itemId: string, kind: AnswerKind) {
+  const p = ensureProgress(s, kidId, itemId)
+  p.seen++
+  if (kind === 'known') p.known++
+  else if (kind === 'wrong') p.wrong++
+  const wasDue = p.dueAt != null && p.dueAt <= endOfToday()
+  const prevDue = p.dueAt
+  applySchedule(p, kind)
+  if (!wasDue && prevDue != null) p.dueAt = prevDue
+}
+
+export function upsertSprint(s: AppState, sp: UnitSprint) {
+  if (!Array.isArray(s.sprints)) s.sprints = []
+  const i = s.sprints.findIndex((x) => x.id === sp.id)
+  if (i >= 0) s.sprints[i] = sp
+  else s.sprints.push(sp)
+}
+
+export function removeSprint(s: AppState, id: string) {
+  if (!Array.isArray(s.sprints)) s.sprints = []
+  s.sprints = s.sprints.filter((x) => x.id !== id)
+}
+
 export interface ReportStats {
   kidId: string
+  /** 本报告统计的教材 ID；空 = 全部教材（历史口径） */
+  textbookId?: string
   totalItems: number
   learned: number
   mastered: number
@@ -427,15 +568,20 @@ export interface ReportStats {
   learned7: number
 }
 
-export function reportFor(s: AppState, kidId: string): ReportStats {
-  const itemIds = new Set(s.items.map((i) => i.id))
+export function reportFor(s: AppState, kidId: string, textbookId?: string): ReportStats {
+  const items = itemsForTextbook(s, textbookId)
+  const itemIds = new Set(items.map((i) => i.id))
   const pros = s.progress.filter((p) => p.kidId === kidId && p.seen > 0 && itemIds.has(p.itemId))
   const limit = endOfToday()
   const learned = pros.length
   const mastered = pros.filter((p) => (p.reps ?? 0) >= 3).length
   const due = pros.filter((p) => (p.dueAt ?? 0) <= limit).length
 
-  const dicts = s.dictations.filter((d) => d.kidId === kidId)
+  // 按教材查看时，听写正确率也只统计该教材的条目；「全部教材」保持历史口径
+  const dicts = s.dictations
+    .filter((d) => d.kidId === kidId)
+    .map((d) => ({ ...d, entries: textbookId ? d.entries.filter((e) => itemIds.has(e.itemId)) : d.entries }))
+    .filter((d) => d.entries.length > 0)
   const entries = dicts.flatMap((d) => d.entries)
   const dictationTotal = entries.length
   const dictationCorrect = entries.filter((e) => e.correct).length
@@ -456,7 +602,7 @@ export function reportFor(s: AppState, kidId: string): ReportStats {
     })
   }
 
-  const byId = new Map(s.items.map((i) => [i.id, i]))
+  const byId = new Map(items.map((i) => [i.id, i]))
   const weakTop = pros
     .filter((p) => p.wrong > 0 || (p.lapses ?? 0) > 0)
     .sort((a, b) => b.wrong - a.wrong || (b.lapses ?? 0) - (a.lapses ?? 0))
@@ -469,7 +615,8 @@ export function reportFor(s: AppState, kidId: string): ReportStats {
 
   return {
     kidId,
-    totalItems: s.items.length,
+    textbookId,
+    totalItems: items.length,
     learned,
     mastered,
     learning: learned - mastered,

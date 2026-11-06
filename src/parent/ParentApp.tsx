@@ -1,6 +1,7 @@
-import { useSyncExternalStore, useState, useEffect } from 'react'
+import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
+import type { ChangeEvent } from 'react'
 import { AppState, ItemType, Kid, Tier } from '../types'
-import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor } from '../store'
+import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState } from '../store'
 import { parseCsv, SAMPLE_CSV } from '../csv'
 import { completeItems, Draft, loadAiConfig, saveAiConfig, testAiConfig, AiConfig } from '../ai'
 import { IseConfig, loadIseConfig, testIseConfig } from '../ise'
@@ -10,9 +11,12 @@ import {
   uploadLocalToCloud, fetchIseUsage, maskEmail,
 } from '../centralIse'
 import type { CentralMeta, ConfigSource, UsageRow } from '../centralIse'
-import { TEXTBOOKS, MODULES, unitName, unitTitle, unitKey } from '../textbook'
+import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId, unitTitleOf, unitKey } from '../textbook'
+import NotesTimeline from './NotesTimeline'
+import WeeklyPage from './WeeklyPage'
 import {
-  currentSession, sendLoginCode, verifyLoginCode, syncOnLogin, signOut, schedulePush, pushState,
+  currentSession, sendLoginCode, verifyLoginCode, syncOnLogin, signOut, schedulePush, pushState, pullState,
+  rememberCloudEmail, recalledCloudEmail, forgetCloudEmail,
 } from '../cloudSync'
 
 export function useAppState(): AppState {
@@ -24,7 +28,7 @@ const TIER_LABEL: Record<Tier, string> = { instant: '即时小确幸', privilege
 
 export default function ParentApp({ onExit }: { onExit: () => void }) {
   const s = useAppState()
-  const [tab, setTab] = useState<'report' | 'content' | 'plan' | 'shop' | 'approve' | 'family'>('report')
+  const [tab, setTab] = useState<'report' | 'content' | 'notes' | 'plan' | 'shop' | 'approve' | 'family'>('report')
   return (
     <div>
       <div className="topbar">
@@ -32,9 +36,9 @@ export default function ParentApp({ onExit }: { onExit: () => void }) {
         <button className="ghost" onClick={onExit}>退出</button>
       </div>
       <div className="tabs">
-        {(['report', 'content', 'plan', 'shop', 'approve', 'family'] as const).map((t) => (
+        {(['report', 'content', 'notes', 'plan', 'shop', 'approve', 'family'] as const).map((t) => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-            {{ report: '学习报告', content: '内容管理', plan: '学习计划', shop: '学分商店', approve: '兑换审批', family: '家庭设置' }[t]}
+            {{ report: '学习报告', content: '内容管理', notes: '学习笔记', plan: '学习计划', shop: '学分商店', approve: '兑换审批', family: '家庭设置' }[t]}
             {t === 'approve' && s.redemptions.filter((r) => r.status === 'pending').length > 0
               ? ` (${s.redemptions.filter((r) => r.status === 'pending').length})`
               : ''}
@@ -43,6 +47,7 @@ export default function ParentApp({ onExit }: { onExit: () => void }) {
       </div>
       {tab === 'report' && <ReportTab s={s} />}
       {tab === 'content' && <ContentTab s={s} />}
+      {tab === 'notes' && <NotesTimeline s={s} />}
       {tab === 'plan' && <PlanTab s={s} />}
       {tab === 'shop' && <ShopTab s={s} />}
       {tab === 'approve' && <ApproveTab s={s} />}
@@ -55,10 +60,22 @@ type ContentView = { mode: 'overview' } | { mode: 'unit'; unitId: string }
 
 function ContentTab({ s }: { s: AppState }) {
   const [view, setView] = useState<ContentView>({ mode: 'overview' })
+  // 展开状态放在父级：从单元详情返回时，用户刚展开的那本教材仍然展开
+  const [expanded, setExpanded] = useState<string[]>([])
+  const toggleGroup = (key: string) => setExpanded((prev) =>
+    prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+  )
   if (view.mode === 'unit') {
     return <UnitDetail key={view.unitId} s={s} unitId={view.unitId} onBack={() => setView({ mode: 'overview' })} />
   }
-  return <UnitOverview s={s} onOpen={(id) => setView({ mode: 'unit', unitId: id })} />
+  return (
+    <UnitOverview
+      s={s}
+      expanded={expanded}
+      onToggle={toggleGroup}
+      onOpen={(id) => setView({ mode: 'unit', unitId: id })}
+    />
+  )
 }
 
 interface UnitCardData {
@@ -68,6 +85,9 @@ interface UnitCardData {
   term: string
   custom: boolean
   items: AppState['items']
+  textbookId?: string
+  /** 卡片上显示的短单元名（Unit 1 / Review …） */
+  unitLabel?: string
 }
 
 function unitCardMeta(c: UnitCardData) {
@@ -80,25 +100,30 @@ function unitCardMeta(c: UnitCardData) {
   }
 }
 
-/** 单元总览：课本 Unit 1-7 + Review 一卡一单元（空单元也列出，方便整册录入）；自定义单元只显示有内容的 */
-function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => void }) {
-  const combos = Array.from(new Set(s.units.filter((u) => u.textbook).map((u) => `${u.grade}|${u.term || '上册'}`)))
-  const comboList = ['五年级|上册', ...combos.filter((c) => c !== '五年级|上册')]
-  const groups = comboList.map((combo) => {
-    const [grade, term] = combo.split('|')
-    return {
-      label: `${grade}${term}`,
-      cards: MODULES.map((m): UnitCardData => {
-        const name = unitName(grade, TEXTBOOKS[0], term, m)
-        const u = s.units.find((x) => x.name === name)
-        return { id: u?.id ?? null, name, grade, term, custom: false, items: u ? s.items.filter((i) => i.unitId === u.id) : [] }
-      }),
-    }
-  })
+/** 教材总览：按教材登记表逐本分组，默认折叠，点击分组头展开该教材全部单元（空单元也列出） */
+function UnitOverview({ s, onOpen, expanded, onToggle }: {
+  s: AppState
+  onOpen: (unitId: string) => void
+  expanded: string[]
+  onToggle: (key: string) => void
+}) {
+  const groups = TEXTBOOK_DEFS.map((def) => ({
+    def,
+    cards: def.units.map((unitLabel): UnitCardData => {
+      const name = def.unitPrefix + unitLabel
+      const u = s.units.find((x) => x.name === name)
+      return {
+        id: u?.id ?? null, name,
+        grade: def.grade, term: def.term,
+        custom: false, textbookId: def.id, unitLabel,
+        items: u ? s.items.filter((i) => i.unitId === u.id) : [],
+      }
+    }),
+  }))
   const customCards: UnitCardData[] = s.units
-    .filter((u) => !u.textbook && s.items.some((i) => i.unitId === u.id))
+    .filter((u) => !unitTextbookId(u) && s.items.some((i) => i.unitId === u.id))
     .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
-    .map((u) => ({ id: u.id, name: u.name, grade: u.grade, term: u.term || '上册', custom: true, items: s.items.filter((i) => i.unitId === u.id) }))
+    .map((u) => ({ id: u.id, name: u.name, grade: u.grade, term: u.term || '上册', custom: true, unitLabel: u.name, items: s.items.filter((i) => i.unitId === u.id) }))
 
   const open = (c: UnitCardData) => {
     if (c.id) {
@@ -108,7 +133,11 @@ function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => 
     const id = uid()
     update((d) => {
       if (!d.units.some((u) => u.name === c.name)) {
-        d.units.push({ id, name: c.name, grade: c.grade, subject: 'english', order: d.units.length + 1, textbook: TEXTBOOKS[0], term: c.term })
+        const def = textbookById(c.textbookId)
+        d.units.push({
+          id, name: c.name, grade: c.grade, subject: 'english', order: d.units.length + 1,
+          ...(def ? { textbook: def.shortName, textbookId: def.id, term: def.term } : {}),
+        })
       }
     })
     onOpen(id)
@@ -116,13 +145,12 @@ function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => 
 
   const renderCard = (c: UnitCardData) => {
     const { words, phrases, sentences, missIpa, missExample } = unitCardMeta(c)
-    const key = unitKey(c.name)
-    const title = key ? unitTitle(c.grade, c.term, key) : undefined
+    const title = c.unitLabel ? unitTitleOf(textbookById(c.textbookId), c.unitLabel) : undefined
     const gaps = missIpa + missExample
     return (
       <button key={c.name} className="unit-card" onClick={() => open(c)}>
         <div className="row" style={{ justifyContent: 'space-between', margin: 0 }}>
-          <b>{c.name.replace(/^教科版（广州） \S+册 · /, '')}</b>
+          <b>{c.unitLabel || c.name}</b>
           <span className="muted">{c.items.length} 条</span>
         </div>
         {title && <div className="muted" style={{ fontSize: 13 }}>{title}</div>}
@@ -143,24 +171,48 @@ function UnitOverview({ s, onOpen }: { s: AppState; onOpen: (unitId: string) => 
     )
   }
 
+  const renderGroup = (key: string, label: string, cards: UnitCardData[]) => {
+    const isOpen = expanded.includes(key)
+    const total = cards.reduce((n, c) => n + c.items.length, 0)
+    const filled = cards.filter((c) => c.items.length > 0).length
+    const gaps = cards.reduce((n, c) => {
+      const m = unitCardMeta(c)
+      return n + m.missIpa + m.missExample
+    }, 0)
+    return (
+      <div key={key} className="tb-group">
+        <button
+          className="tb-group-head"
+          aria-expanded={isOpen}
+          aria-controls={`tb-units-${key}`}
+          aria-label={`${label}，${cards.length} 个单元，${isOpen ? '已展开' : '已收起'}`}
+          onClick={() => onToggle(key)}
+        >
+          <span className={`tb-caret${isOpen ? ' on' : ''}`}>▸</span>
+          <span className="tb-group-title">
+            <b>{label}</b>
+            <span className="muted">
+              {cards.length} 个单元 · {total} 条词条 · {filled}/{cards.length} 个单元有内容
+              {total === 0 ? ' · 尚未录入' : gaps > 0 ? ` · 待补全 ${gaps}` : ' · 内容完整 ✓'}
+            </span>
+          </span>
+          <span className="muted tb-group-hint">{isOpen ? '点击收起' : '点击展开'}</span>
+        </button>
+        {isOpen && <div className="unit-grid" id={`tb-units-${key}`}>{cards.map(renderCard)}</div>}
+      </div>
+    )
+  }
+
   return (
     <div>
       <AiConfigPanel />
       <div className="card">
-        <h2>单元总览</h2>
-        <p className="muted">点单元卡片进入详情录入。空单元也列出来，方便按课本顺序整册录入；卡片上的完整度提示哪些单元还缺音标或例句。</p>
-        {groups.map((g) => (
-          <div key={g.label} style={{ marginTop: 10 }}>
-            <div className="muted" style={{ fontWeight: 600 }}>{TEXTBOOKS[0]} · {g.label}</div>
-            <div className="unit-grid">{g.cards.map(renderCard)}</div>
-          </div>
-        ))}
-        {customCards.length > 0 && (
-          <div style={{ marginTop: 14 }}>
-            <div className="muted" style={{ fontWeight: 600 }}>自定义单元</div>
-            <div className="unit-grid">{customCards.map(renderCard)}</div>
-          </div>
-        )}
+        <h2>教材总览</h2>
+        <p className="muted">
+          一本教材一组，默认收起；点击教材名称展开该教材的全部单元，再点一次收起。分组头能看到单元数、词条数与完整度；空单元也会列出，方便按课本顺序整册录入。
+        </p>
+        {groups.map((g) => renderGroup(g.def.id, `${g.def.name} · ${g.def.grade}${g.def.term}`, g.cards))}
+        {customCards.length > 0 && renderGroup('custom', '自定义单元', customCards)}
       </div>
     </div>
   )
@@ -178,19 +230,26 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
   const [csvText, setCsvText] = useState('')
   const [csvMsg, setCsvMsg] = useState('')
   const [csvReplace, setCsvReplace] = useState(false)
+  const [addSource, setAddSource] = useState<'official' | 'parent'>('official')
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'official' | 'parent'>('all')
+  const [manual, setManual] = useState({ en: '', zh: '', type: 'word' as ItemType, note: '' })
+  const csvFileRef = useRef<HTMLInputElement>(null)
 
   if (!unit) {
     return (
       <div className="card">
         <p className="muted">单元不存在或已被删除。</p>
-        <button className="ghost" onClick={onBack}>← 返回单元总览</button>
+        <button className="ghost" onClick={onBack}>← 返回教材总览</button>
       </div>
     )
   }
 
   const unitItems = s.items.filter((i) => i.unitId === unitId)
+  const shownItems = sourceFilter === 'all'
+    ? unitItems
+    : unitItems.filter((i) => (i.source ?? 'official') === sourceFilter)
   const key = unitKey(unit.name)
-  const title = key ? unitTitle(unit.grade, unit.term || '上册', key) : undefined
+  const title = key ? unitTitleOf(textbookById(unitTextbookId(unit)), key) : undefined
   const unitDisplayName = title && key ? `${key} ${title}` : unit.name
 
   const lines = raw
@@ -239,22 +298,78 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
           example: row.example.trim() || undefined,
           exampleZh: row.exampleZh.trim() || undefined,
           status: 'confirmed',
+          // 家长补充与官方同名条目并列，绝不覆盖官方；整册覆盖也只清 official
+          source: addSource,
           createdAt: Date.now(),
         })
       }
     })
-    setMsg(`已入库 ${usable.length} 条到「${unit.name}」`)
+    setMsg(`已入库 ${usable.length} 条到「${unit.name}」（${addSource === 'parent' ? '家长补充，整册覆盖会保留' : '官方内容'}）`)
     setDrafts([])
     setRaw('')
   }
 
+  /** 单条手工添加：不调 LLM，离线也能补一个超纲词；来源沿用「入库为」的选择 */
+  const addManual = () => {
+    const en = manual.en.trim()
+    const zh = manual.zh.trim()
+    if (!en || !zh) { setMsg('英文和中文释义都要填才能添加。'); return }
+    if (unitItems.some((i) => i.en.trim().toLowerCase() === en.toLowerCase() && (i.source ?? 'official') === addSource)) {
+      setMsg(`「${en}」在这个单元已经有一条同来源词条了，没有重复添加。`)
+      return
+    }
+    update((d) => {
+      d.items.push({
+        id: uid(), unitId, type: manual.type, en, zh,
+        createdAt: Date.now(), status: 'confirmed', source: addSource,
+        ...(addSource === 'parent' && manual.note.trim() ? { parentNote: manual.note.trim() } : {}),
+      })
+    })
+    setMsg(`已添加「${en}」（${addSource === 'parent' ? '家长补充' : '官方内容'}）`)
+    setManual({ en: '', zh: '', type: 'word', note: '' })
+  }
+
+  /** 直接读原始 .csv 文件，绕过剪贴板/表格预览（半角双引号就是在复制时丢的） */
+  const onCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    const text = (await f.text()).replace(/^\uFEFF/, '')
+    const { rows, errors, fatal } = parseCsv(text)
+    setCsvText(text)
+    setCsvMsg(fatal.length
+      ? `「${f.name}」有 ${fatal.length} 行格式错乱，请检查文件来源。${fatal[0]}`
+      : `已读取「${f.name}」：${rows.length} 条有效数据${errors.length ? `，${errors.length} 行有问题` : ''}。确认后点「导入」。`)
+  }
+
   const doImport = () => {
-    const { rows, errors } = parseCsv(csvText)
+    const { rows, errors, fatal } = parseCsv(csvText)
+    if (fatal.length > 0) {
+      setCsvMsg(`已阻止导入：${fatal.length} 行字段错位，继续导入会造出「半个单词」和缺例句的词条。${fatal.slice(0, 2).join(' ')}${fatal.length > 2 ? ` ……另有 ${fatal.length - 2} 行` : ''}`)
+      return
+    }
     if (rows.length === 0) {
       setCsvMsg('没有解析到有效数据。' + errors.join('；'))
       return
     }
-    if (csvReplace && !window.confirm('整册覆盖：会先删除 Unit 1-7 + Review 的全部词条及对应学习进度，再导入当前 CSV。用于修正粘贴错位或整册重录。建议先在「家庭设置」导出备份。确定继续吗？')) return
+    // 覆盖范围由本次 CSV 的单元名推导：只清这些教材，绝不碰其它教材的词条
+    const scopeIds = new Set<string>()
+    for (const r of rows) {
+      const def = findTextbookByUnitName(r.unit || unit.name)
+      if (def) scopeIds.add(def.id)
+    }
+    if (scopeIds.size === 0) {
+      const fallback = unitTextbookId(unit)
+      if (fallback) scopeIds.add(fallback)
+    }
+    if (csvReplace) {
+      if (scopeIds.size === 0) {
+        setCsvMsg('整册覆盖已跳过：CSV 里的单元名不属于任何已登记教材，无法判断清理范围。请检查单元列，或用「选择 CSV 文件」重读原始文件。')
+        return
+      }
+      const names = Array.from(scopeIds).map((id) => textbookById(id)?.name ?? id).join('、')
+      if (!window.confirm(`整册覆盖：只清【${names}】这些教材的官方词条及对应学习进度，再导入当前 CSV。其他教材、自定义单元和家长补充内容会保留。建议先在「家庭设置」导出备份。确定继续吗？`)) return
+    }
     const unitMap = new Map(s.units.map((u) => [u.name, u.id]))
     let added = 0
     let updated = 0
@@ -262,9 +377,9 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
     let removed = 0
     update((d) => {
       if (csvReplace) {
-        // 只清教材单元的词条，保留单元本身与自定义单元；连进度一起清，避免指向已删词条
-        const unitIds = new Set(d.units.filter((u) => u.textbook).map((u) => u.id))
-        const itemIds = new Set(d.items.filter((i) => unitIds.has(i.unitId)).map((i) => i.id))
+        // 按教材范围清理：保留其它教材、自定义单元，以及 source=parent 的家长补充词条
+        const unitIds = new Set(d.units.filter((u) => scopeIds.has(unitTextbookId(u) ?? '')).map((u) => u.id))
+        const itemIds = new Set(d.items.filter((i) => unitIds.has(i.unitId) && i.source !== 'parent').map((i) => i.id))
         removed = itemIds.size
         d.items = d.items.filter((i) => !itemIds.has(i.id))
         d.progress = d.progress.filter((p) => !itemIds.has(p.itemId))
@@ -275,19 +390,19 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         let id = unitMap.get(targetName)
         if (!id) {
           id = uid()
-          // 用完整教材名导入时，自动建为教材单元（否则总览会当成自定义单元重复显示）
-          const f = targetName.match(/^教科版（广州）\s*(五年级|六年级)\s*(上册|下册)\s*·\s*(Unit \d+|Review)$/)
+          // 按登记表识别教材：命中就补全 textbookId/grade/term，否则保持自定义单元
+          const def = findTextbookByUnitName(targetName)
           d.units.push({
             id, name: targetName,
-            grade: f?.[1] ?? unit.grade,
+            grade: def?.grade ?? unit.grade,
             subject: 'english', order: d.units.length + 1,
-            ...(f ? { textbook: '教科版（广州）', term: f[2] } : {}),
+            ...(def ? { textbook: def.shortName, textbookId: def.id, term: def.term } : {}),
           })
           unitMap.set(targetName, id)
         }
         // 同单元内同名词条：更新第一条（支持补音标/例句），其余视为重复清理
         const key = r.en.trim().toLowerCase()
-        const same = d.items.filter((i) => i.unitId === id && i.en.trim().toLowerCase() === key)
+        const same = d.items.filter((i) => i.unitId === id && i.en.trim().toLowerCase() === key && i.source !== 'parent')
         if (same.length > 0) {
           const keep = same[0]
           keep.zh = r.zh || keep.zh
@@ -305,7 +420,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
           d.items.push({
             id: uid(), unitId: id, type: r.type, en: r.en, zh: r.zh,
             ipa: r.ipa, example: r.example, exampleZh: r.exampleZh,
-            createdAt: Date.now(), status: 'confirmed',
+            createdAt: Date.now(), status: 'confirmed', source: 'official',
           })
           added++
         }
@@ -320,7 +435,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
   const clearUnit = () => {
     const n = unitItems.length
     if (n === 0) { setCsvMsg('这个单元没有词条。'); return }
-    if (!window.confirm(`确定清空「${unit.name}」的 ${n} 条词条？学习进度也会一并删除，不可撤销。建议先在「家庭设置」导出备份。`)) return
+    if (!window.confirm(`确定清空「${unit.name}」的 ${n} 条词条？包含家长补充内容，学习进度也会一并删除，不可撤销。建议先在「家庭设置」导出备份。（只想重导教材请用「整册覆盖」，它会自动保留家长补充。）`)) return
     const ids = new Set(unitItems.map((i) => i.id))
     update((d) => {
       d.items = d.items.filter((i) => !ids.has(i.id))
@@ -332,13 +447,13 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
   return (
     <div>
       <div className="row" style={{ margin: 0 }}>
-        <button className="ghost" onClick={onBack}>← 返回单元总览</button>
+        <button className="ghost" onClick={onBack}>← 返回教材总览</button>
       </div>
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="row" style={{ margin: 0 }}>
             <h2 style={{ margin: 0 }}>{unitDisplayName}</h2>
-            {!unit.textbook && <span className="chip muted">自定义</span>}
+            {!unitTextbookId(unit) && <span className="chip muted">自定义</span>}
           </div>
           <span className="muted">共 {unitItems.length} 条</span>
         </div>
@@ -346,10 +461,41 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         <p className="muted" style={{ marginTop: 14 }}>
           <b>快速添加</b>：粘贴英文内容（一行一条，单词 / 词组 / 句子混着来都行），点「补全并核对」自动分类并生成中文释义、音标和例句，核对后入库到本单元。
         </p>
+        <div className="row" style={{ marginTop: 10, gap: 8 }}>
+          <label style={{ margin: 0 }}>入库为</label>
+          <select value={addSource} onChange={(e) => setAddSource(e.target.value as 'official' | 'parent')} style={{ width: 'auto' }} aria-label="内容来源">
+            <option value="official">官方内容（教材 / 统一录入）</option>
+            <option value="parent">家长补充（超纲词、自家例句）</option>
+          </select>
+          <span className="muted">家长补充与官方同名条目并列，整册覆盖不会清掉它</span>
+        </div>
+        <div className="card note-sub" style={{ marginTop: 10, padding: 12 }}>
+          <b style={{ fontSize: 14 }}>单条手动添加（不用智能补全，离线可用）</b>
+          <div className="grid4" style={{ marginTop: 8 }}>
+            <input value={manual.en} onChange={(e) => setManual({ ...manual, en: e.target.value })} placeholder="英文" aria-label="手动添加英文" />
+            <input value={manual.zh} onChange={(e) => setManual({ ...manual, zh: e.target.value })} placeholder="中文释义" aria-label="手动添加中文" />
+            <select value={manual.type} onChange={(e) => setManual({ ...manual, type: e.target.value as ItemType })} aria-label="手动添加类型">
+              <option value="word">单词</option>
+              <option value="phrase">词组</option>
+              <option value="sentence">例句</option>
+            </select>
+            <button className="primary" onClick={addManual}>直接添加</button>
+          </div>
+          {addSource === 'parent' && (
+            <input
+              value={manual.note}
+              onChange={(e) => setManual({ ...manual, note: e.target.value })}
+              placeholder="为什么补这个词？（选填，例如：课文里出现的超纲词）"
+              aria-label="家长补充备注"
+              style={{ marginTop: 8, fontSize: 13 }}
+            />
+          )}
+        </div>
         <textarea
           value={raw}
           onChange={(e) => setRaw(e.target.value)}
           placeholder={'water\nlook after\nHow was your weekend?'}
+          style={{ marginTop: 10 }}
         />
         <div className="row" style={{ marginTop: 10 }}>
           <button className="primary" disabled={busy} onClick={generate}>
@@ -418,24 +564,34 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         {csvOpen && (
           <div style={{ margin: '10px 0' }}>
             <p className="muted">每行一条：<b>单元, 类型, 英文, 中文[, 音标, 例句, 例句翻译]</b>（类型：单词 / 词组 / 例句）。<b>单元列可留空</b>（留空归入当前单元）；单元不存在会自动创建；同单元内已有同名词条时会<b>更新</b>而不是重复添加。</p>
-            <textarea value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder={SAMPLE_CSV} />
+            <textarea value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder={'推荐点「选择 CSV 文件」直接读原始文件（不会丢引号）。\n若手动粘贴，请从 .csv 原文全选复制，不要经过 Excel、表格预览或聊天窗口转发。'} />
             <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginTop: 8 }}>
               <input type="checkbox" aria-label="整册覆盖导入" checked={csvReplace} onChange={(e) => setCsvReplace(e.target.checked)} style={{ width: 'auto', margin: 0, padding: 0 }} />
-              整册覆盖：先清空 Unit 1-7 + Review 的词条再导入（修正粘贴错位 / 整册重录用）
+              整册覆盖：只清本次 CSV 所属教材的官方词条再导入（其它教材与家长补充会保留）
             </label>
             <div className="row" style={{ marginTop: 8 }}>
               <button className="primary" onClick={doImport}>导入</button>
+              <button className="ghost" onClick={() => csvFileRef.current?.click()}>选择 CSV 文件</button>
               <button className="ghost" onClick={() => setCsvText(SAMPLE_CSV)}>填入示例</button>
+              <input ref={csvFileRef} type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" style={{ display: 'none' }} onChange={onCsvFile} />
             </div>
           </div>
         )}
         {csvMsg && (
           <p className="muted" style={{ marginTop: 8, color: /导入完成|成功|已清空/.test(csvMsg) ? 'var(--teal)' : 'var(--red)' }}>{csvMsg}</p>
         )}
+        <div className="row" style={{ margin: '10px 0', gap: 8 }}>
+          <span className="muted">按来源筛选</span>
+          <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)} style={{ width: 'auto' }} aria-label="按来源筛选词条">
+            <option value="all">全部（{unitItems.length}）</option>
+            <option value="official">仅官方（{unitItems.filter((i) => (i.source ?? 'official') === 'official').length}）</option>
+            <option value="parent">仅家长补充（{unitItems.filter((i) => i.source === 'parent').length}）</option>
+          </select>
+        </div>
         <table>
-          <thead><tr><th>英文</th><th>音标</th><th>中文</th><th>例句 / 同类句型</th><th></th></tr></thead>
+          <thead><tr><th>英文</th><th>音标</th><th>中文</th><th>例句 / 同类句型</th><th>来源</th><th></th></tr></thead>
           <tbody>
-            {unitItems.slice().reverse().map((it) => (
+            {shownItems.slice().reverse().map((it) => (
               <tr key={it.id}>
                 <td>
                   <b>{it.en}</b>
@@ -444,6 +600,26 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
                 <td className="muted">{it.ipa || '—'}</td>
                 <td>{it.zh}</td>
                 <td className="muted">{it.example || '—'}</td>
+                <td>
+                  <span className={`src-badge ${it.source === 'parent' ? 'parent' : 'official'}`}>
+                    {it.source === 'parent' ? '家长补充' : '官方'}
+                  </span>
+                  {it.source === 'parent' && (
+                    <input
+                      className="note-inline"
+                      value={it.parentNote ?? ''}
+                      placeholder="补充备注（可留空）"
+                      aria-label={`「${it.en}」的家长备注`}
+                      onChange={(e) => {
+                        const v = e.target.value
+                        update((d) => {
+                          const row = d.items.find((x) => x.id === it.id)
+                          if (row) row.parentNote = v
+                        })
+                      }}
+                    />
+                  )}
+                </td>
                 <td>
                   <button
                     className="ghost warn"
@@ -454,7 +630,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
                 </td>
               </tr>
             ))}
-            {unitItems.length === 0 && <tr><td colSpan={5} className="muted">这个单元还没有词条。</td></tr>}
+            {shownItems.length === 0 && <tr><td colSpan={6} className="muted">这个筛选下没有词条。</td></tr>}
           </tbody>
         </table>
         {/* 低频危险操作放表格底部，避免误点 */}
@@ -555,22 +731,65 @@ function AiConfigPanel() {
 }
 
 function ReportTab({ s }: { s: AppState }) {
+  const [textbookId, setTextbookId] = useState('')
+  const tid = textbookId || undefined
   if (s.kids.length === 0) return <div className="card empty">先在「家庭设置」里添加孩子。</div>
   return (
     <div>
       <div className="card">
-        <h2>📊 学习报告</h2>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>📊 学习报告</h2>
+          <label className="row" style={{ margin: 0, gap: 8 }}>
+            <span className="muted">统计教材</span>
+            <select
+              value={textbookId}
+              aria-label="选择报告教材"
+              style={{ width: 'auto' }}
+              onChange={(e) => setTextbookId(e.target.value)}
+            >
+              <option value="">全部教材（历史口径）</option>
+              {TEXTBOOK_DEFS.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+        </div>
         <p className="muted">
           看三个数就够了：<b>还在坚持吗</b>（连续打卡）、<b>记住了吗</b>（听写正确率）、<b>该复习的积压了吗</b>（待复习词数）。
+          按教材查看时只统计该教材的词条与听写记录，会与历史汇总口径不同；连续打卡是全局的，不随教材拆分。
         </p>
       </div>
-      {s.kids.map((k) => <KidReport key={k.id} s={s} kid={k} />)}
+
+      {!tid && (
+        <div className="card">
+          <h2>按教材拆开看</h2>
+          <table>
+            <thead><tr><th>孩子</th><th>教材</th><th>已学 / 总词条</th><th>待复习</th><th>听写正确率</th></tr></thead>
+            <tbody>
+              {s.kids.flatMap((k) => TEXTBOOK_DEFS.map((t) => {
+                const r = reportFor(s, k.id, t.id)
+                return (
+                  <tr key={k.id + t.id}>
+                    <td>{k.avatar} {k.name}</td>
+                    <td>{t.name}</td>
+                    <td>{r.learned}/{r.totalItems}</td>
+                    <td>{r.due}</td>
+                    <td>{r.accuracy === null ? '—' : `${r.accuracy}%`}</td>
+                  </tr>
+                )
+              }))}
+            </tbody>
+          </table>
+          <p className="muted">未登记教材的自定义单元归入默认教材；用上方下拉可切到单本教材看完整报告。</p>
+        </div>
+      )}
+
+      {s.kids.map((k) => <KidReport key={k.id} s={s} kid={k} textbookId={tid} />)}
+      <WeeklyPage s={s} textbookId={tid} />
     </div>
   )
 }
 
-function KidReport({ s, kid }: { s: AppState; kid: Kid }) {
-  const r = reportFor(s, kid.id)
+function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?: string }) {
+  const r = reportFor(s, kid.id, textbookId)
   const p = planOf(s, kid.id)
   const backlog = r.due > Math.max(20, p.reviewWords * 2)
   const masteredPct = r.totalItems ? Math.round((r.mastered / r.totalItems) * 100) : 0
@@ -1238,13 +1457,38 @@ function FamilyTab({ s }: { s: AppState }) {
       <div className="card">
         <h2>家庭成员</h2>
         <table>
-          <thead><tr><th>孩子</th><th>可用 / 储蓄积分</th><th></th></tr></thead>
+          <thead><tr><th>孩子</th><th>可学教材</th><th>可用 / 储蓄积分</th><th></th></tr></thead>
           <tbody>
             {s.kids.map((k) => {
               const b = balanceOf(s, k.id)
+              const allowed = k.textbookIds?.length ? k.textbookIds : TEXTBOOK_DEFS.map((t) => t.id)
               return (
                 <tr key={k.id}>
                   <td>{k.avatar} {k.name}</td>
+                  <td>
+                    <div className="row" style={{ margin: 0, gap: 10, flexWrap: 'wrap' }}>
+                      {TEXTBOOK_DEFS.map((t) => {
+                        const on = allowed.includes(t.id)
+                        return (
+                          <label key={t.id} className="muted" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                            <input
+                              type="checkbox" checked={on}
+                              style={{ width: 'auto', margin: 0, padding: 0 }}
+                              onChange={() => update((d) => {
+                                const kk = d.kids.find((x) => x.id === k.id)
+                                if (!kk) return
+                                const cur = kk.textbookIds?.length ? kk.textbookIds : TEXTBOOK_DEFS.map((x) => x.id)
+                                const next = on ? cur.filter((x) => x !== t.id) : [...cur, t.id]
+                                kk.textbookIds = next
+                                if (!next.includes(kk.activeTextbookId ?? '')) kk.activeTextbookId = next[0] ?? DEFAULT_TEXTBOOK_ID
+                              })}
+                            />
+                            {t.name}
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </td>
                   <td>{b.spendable} / {b.saved}</td>
                   <td>
                     <button
@@ -1286,7 +1530,7 @@ function FamilyTab({ s }: { s: AppState }) {
                 }
                 const id = uid()
                 update((d) => {
-                  d.kids.push({ id, name: name.trim(), avatar, pin })
+                  d.kids.push({ id, name: name.trim(), avatar, pin, textbookIds: TEXTBOOK_DEFS.map((t) => t.id), activeTextbookId: DEFAULT_TEXTBOOK_ID })
                   d.plans.push({ kidId: id, ...DEFAULT_PLAN })
                 })
                 setName('')
@@ -1325,7 +1569,23 @@ function SyncPanel() {
   const [err, setErr] = useState('')
 
   useEffect(() => {
-    currentSession().then((session) => setSignedIn(session?.user?.email ?? (session ? '已登录' : null)))
+    currentSession()
+      .then((session) => {
+        if (session) {
+          setSignedIn(session?.user?.email ?? '已登录')
+          if (session?.user?.email) rememberCloudEmail(session.user.email)
+        } else {
+          // 真会话不在（令牌偶发读不到），但本机记过同一用户邮箱 → 直接视为已登录，
+          // 让「立即同步」可用、不再弹验证码；令牌若真失效，syncNow 会优雅回落到验证码。
+          const e = recalledCloudEmail()
+          if (e) setSignedIn(e)
+        }
+      })
+      .catch(() => {
+        // getSession 偶发抛错（网络/环境问题）→ 同样走本机邮箱兜底
+        const e = recalledCloudEmail()
+        if (e) setSignedIn(e)
+      })
   }, [])
 
   const send = async () => {
@@ -1353,6 +1613,7 @@ function SyncPanel() {
     setBusy(true)
     try {
       await verifyLoginCode(email, sent.verificationId, sent.isExistingUser, code)
+      rememberCloudEmail(email)
       const result = await syncOnLogin()
       setSignedIn(email)
       window.dispatchEvent(new CustomEvent('auth-changed'))
@@ -1368,19 +1629,52 @@ function SyncPanel() {
 
   const logout = async () => {
     await signOut()
+    forgetCloudEmail()
     setSignedIn(null)
     window.dispatchEvent(new CustomEvent('auth-changed'))
     setMsg('已退出云同步，数据仍保留在本机')
+  }
+
+  const isAuthError = (e: any) =>
+    /unauthor|401|auth|token|session|expired|登录|失效|forbidden|403/i.test(e?.message ?? '')
+
+  const onAuthError = () => {
+    // 令牌真失效：清掉本机记住的邮箱，回落到验证码登录
+    forgetCloudEmail()
+    setSignedIn(null)
+    setErr('登录状态已失效，请重新验证邮箱')
   }
 
   const syncNow = async () => {
     setBusy(true)
     setErr('')
     try {
+      // 只上传本机到云端，绝不反向整包覆盖本地（避免丢掉刚做的改动）
       await pushState(getState())
       setMsg('已同步到云端')
     } catch (e: any) {
-      setErr(e.message || '同步失败')
+      if (isAuthError(e)) onAuthError()
+      else setErr(e.message || '同步失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const restoreFromCloud = async () => {
+    if (!window.confirm('从云端下载会用云端数据覆盖本机当前数据，确定继续？\n（若本机有未同步的改动，会被云端版本替换）')) return
+    setBusy(true)
+    setErr('')
+    try {
+      const remote = await pullState()
+      if (!remote) {
+        setMsg('云端还没有这份数据，本地即为最新')
+        return
+      }
+      replaceState(remote)
+      setMsg('已从云端恢复')
+    } catch (e: any) {
+      if (isAuthError(e)) onAuthError()
+      else setErr(e.message || '恢复失败')
     } finally {
       setBusy(false)
     }
@@ -1391,9 +1685,10 @@ function SyncPanel() {
       <h2>☁️ 云同步</h2>
       {signedIn ? (
         <>
-          <p className="muted">已登录：{signedIn} · 数据改动后会自动同步（约 3 秒内）</p>
+          <p className="muted">已登录：{signedIn} · 数据改动后会自动同步（约 3 秒内）。点「立即同步」可立即上传本机到云端（无需再次验证邮箱）；如需把其他设备的改动拿回来，用「从云端恢复」。</p>
           <div className="row" style={{ marginTop: 8 }}>
-            <button onClick={syncNow} disabled={busy}>立即同步</button>
+            <button onClick={syncNow} disabled={busy}>{busy ? '同步中…' : '立即同步'}</button>
+            <button className="ghost" onClick={restoreFromCloud} disabled={busy}>从云端恢复</button>
             <button className="ghost" onClick={logout}>退出登录</button>
           </div>
         </>

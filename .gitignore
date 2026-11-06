@@ -23,3 +23,6 @@ Thumbs.db
 # 测试产物
 playwright-report/
 test-results/
+
+# 家庭数据备份测试（含 PIN / 孩子信息，禁止入库）
+docs/backup-test.json

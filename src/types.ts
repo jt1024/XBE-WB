@@ -7,6 +7,12 @@ export interface Kid {
   name: string
   avatar: string
   pin: string
+  /** 家长授权可学的教材 ID 列表；空 / 未设 = 全部登记教材（两个孩子都能选任意教材） */
+  textbookIds?: string[]
+  /** 孩子端当前选中的教材；未设时用默认教材，避免升级后旧数据突然混用两本 */
+  activeTextbookId?: string
+  /** 孩子端当前限定学习的单元（登记表里的单元名，如 'Unit 1'）；空 / 未设 = 整本教材 */
+  activeUnit?: string
 }
 
 export interface Unit {
@@ -17,6 +23,8 @@ export interface Unit {
   order: number
   textbook?: string
   term?: string
+  /** 教材 ID，见 src/textbook.ts 登记表；旧数据靠单元名前缀动态推导 */
+  textbookId?: string
 }
 
 export interface Item {
@@ -30,6 +38,30 @@ export interface Item {
   example?: string
   exampleZh?: string
   status?: 'draft' | 'confirmed'
+  /** 内容来源：official=教材 CSV / 后台统一录入，parent=家长个性化补充。整册覆盖只清 official */
+  source?: 'official' | 'parent'
+  /** 家长补充的备注：为什么补这个词、来自哪篇课文等；官方条目留空 */
+  parentNote?: string
+}
+
+/**
+ * 单元冲刺：孩子一次性「学完 / 复习完」一个或多个同教材单元的独立通道。
+ * 与每日任务（DailyLog）完全隔离：不计入今日完成、不发放学分、不影响连续打卡。
+ * 多选 Unit 仅用于冲刺（决策 1）；日常任务仍用单值 activeUnit（不数组化，避免云同步歧义）。
+ */
+export interface UnitSprint {
+  id: string
+  kidId: string
+  textbookId: string
+  /** 同教材下的多个单元名，来自登记表（如 ['Unit 1','Unit 2']） */
+  unitNames: string[]
+  /** all=整单元过一遍（含没学过的）；review=只看学过的（单元自测/过关） */
+  mode: 'all' | 'review'
+  typeFilter: ItemType[]
+  /** 已过关的条目 id，用于中途退出后续接 */
+  doneItemIds: string[]
+  createdAt: number
+  finishedAt?: number
 }
 
 export interface Plan {
@@ -137,6 +169,49 @@ export interface Redemption {
   decidedAt?: number
 }
 
+/* ---------------- 学习笔记（P1，独立于 AppState 整包） ---------------- */
+
+export type NoteKind = 'text' | 'voice'
+/** ASR 结果状态：转写失败也保留音频与文字，不丢孩子的话 */
+export type AsrStatus = 'none' | 'pending' | 'ok' | 'failed' | 'manual'
+
+export interface NoteEdit {
+  at: number
+  text: string
+}
+
+/**
+ * 一条学习笔记。挂在「孩子 × 教材 × 单元 × 词条(可选) × 时间」上。
+ * 文本可同步到云端 learning_notes；audioKey 指向本机 IndexedDB 里的音频 Blob，
+ * 音频永远不进 family_state、也不上传云端。
+ */
+export interface LearningNote {
+  id: string
+  kidId: string
+  kidName?: string
+  textbookId: string
+  textbookName?: string
+  /** 登记表里的单元名（Unit 1 / Review）；自定义单元可为空串 */
+  unitKey: string
+  itemId?: string
+  /** 词条英文快照：整册覆盖把词条删掉后，笔记仍读得懂当时在学什么 */
+  itemEn?: string
+  kind: NoteKind
+  /** 文字笔记正文 / 语音笔记的转写文本（可手工补写） */
+  text: string
+  asrStatus: AsrStatus
+  /** 本机 IndexedDB 的 key；云端 payload 里只留这个字符串，不会带音频数据 */
+  audioKey?: string
+  audioMime?: string
+  durationMs?: number
+  createdAt: number
+  updatedAt: number
+  /** 修改 / 追加留痕：家长时间线能看到「后来又补了一句」 */
+  history?: NoteEdit[]
+  /** 软删除，避免多设备同步时删除操作把已同步的笔记复活 */
+  deleted?: boolean
+}
+
 export interface Settings {
   baseCredit: number
   taskCredit: number
@@ -159,5 +234,6 @@ export interface AppState {
   redemptions: Redemption[]
   dictations: DictationRecord[]
   follows: FollowRecord[]
+  sprints: UnitSprint[]
   settings: Settings
 }

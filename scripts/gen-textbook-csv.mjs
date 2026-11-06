@@ -7,10 +7,17 @@
  * 已录入的 Unit 1-4 单词、Unit 1-3 词组/句型从旧 CSV 原样读入，
  * 本文件只维护后续补齐的部分。教材中文释义以课本为准；例句、同类句型为家庭学习自编。
  * 用法：node scripts/gen-textbook-csv.mjs
+ *
+ * 【已退役 · 2026-11-06】本脚本依赖的两份早期分附录 CSV 已在 docs/ 清理时移除，
+ * 且整册文件已归位为 docs/textbooks/jkj-gz-g5a-en.csv（唯一手工维护的内容源）。
+ * 重跑会 ENOENT，即使补回输入也会覆盖手工修订，因此直接拒绝执行。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+console.error('[已退役] 该脚本不再运行。请直接编辑 docs/textbooks/jkj-gz-g5a-en.csv；它是唯一手工维护的内容源，重跑生成脚本会覆盖手工修订。')
+process.exit(1)
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const docs = path.join(root, 'docs')

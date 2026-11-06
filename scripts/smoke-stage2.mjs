@@ -46,6 +46,7 @@ try {
 
   // 3. 导入内容
   await page.getByRole('button', { name: '内容管理' }).click()
+  await page.locator('.tb-group-head').first().click() // 教材总览默认折叠，先展开第一本
   await page.getByRole('button', { name: /^Unit 1 / }).first().click()
   await page.getByText('快速添加').waitFor()
   await page.getByRole('button', { name: 'CSV 批量导入' }).click()
@@ -141,7 +142,8 @@ try {
   await enterParent(page)
   await page.getByRole('button', { name: '学习报告' }).click()
   await page.getByText('已学词条').waitFor()
-  const reportText = await page.locator('.card').nth(1).innerText()
+  // 报告页新增了「按教材拆开看」卡片，别再按第 N 张卡定位，按内容找孩子报告卡
+  const reportText = await page.locator('.card', { hasText: '词库掌握情况' }).first().innerText()
   if (!reportText.includes('67%')) fail('报告页未显示听写正确率 67%')
   if (!reportText.includes('已掌握')) fail('报告页未显示掌握分布')
   log('学习报告页数据正确（正确率 67% + 掌握分布 + 7 日趋势）')

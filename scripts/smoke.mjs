@@ -39,6 +39,7 @@ try {
   // 2. 进入家长后台（默认落在学习报告页）
   await enterParent(page)
   await page.getByRole('button', { name: '内容管理' }).click()
+  await page.locator('.tb-group-head').first().click() // 教材总览默认折叠，先展开第一本
   await page.getByRole('button', { name: /^Unit 1 / }).first().click()
   await page.getByText('快速添加').waitFor()
   log('家长 PIN 登录通过')

@@ -54,6 +54,7 @@ try {
   await page.screenshot({ path: 'docs/shot-ise-config.png', fullPage: true })
 
   await page.getByRole('button', { name: '内容管理' }).click()
+  await page.locator('.tb-group-head').first().click() // 教材总览默认折叠，先展开第一本
   await page.getByRole('button', { name: /^Unit 1 / }).first().click()
   await page.getByText('快速添加').waitFor()
   await page.getByRole('button', { name: 'CSV 批量导入' }).click()

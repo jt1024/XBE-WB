@@ -1,11 +1,13 @@
 import { useSyncExternalStore, useState, useEffect } from 'react'
 import { getState, subscribe, save, uid, update, defaultState, setPersistHook, DEFAULT_PLAN, replaceState } from './store'
-import { schedulePush, sendLoginCode, verifyLoginCode, pullState } from './cloudSync'
+import { schedulePush, sendLoginCode, verifyLoginCode, pullState, rememberCloudEmail } from './cloudSync'
 import { refreshCentralIseConfig } from './centralIse'
+import { initNotesSync } from './notes'
 import { AppState } from './types'
 import ParentApp from './parent/ParentApp'
 import KidApp from './kid/KidApp'
 import { onSpeakDiagnostic } from './kid/speech'
+import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID } from './textbook'
 
 type View = { role: 'select' } | { role: 'parent' } | { role: 'kid'; kidId: string }
 
@@ -59,6 +61,9 @@ export default function App() {
     window.addEventListener('auth-changed', refresh)
     return () => window.removeEventListener('auth-changed', refresh)
   }, [])
+
+  // 学习笔记走独立通道：不塞进 family_state 整包，登录后按行合并
+  useEffect(() => initNotesSync(), [])
 
   useEffect(() => onSpeakDiagnostic((msg) => {
     setSpeakDiag(msg)
@@ -207,7 +212,11 @@ function InitForm({ onDone, onRestore }: { onDone: () => void; onRestore: () => 
     update((d) => {
       d.familyName = name.trim() || '我们的家'
       d.parentPin = pin
-      const newKid = { id: uid(), name: kidName.trim(), avatar, pin: kidPin }
+      // 与「家庭设置 → 添加孩子」保持一致：新孩子默认可学全部登记教材、当前学第一本
+      const newKid = {
+        id: uid(), name: kidName.trim(), avatar, pin: kidPin,
+        textbookIds: TEXTBOOK_DEFS.map((t) => t.id), activeTextbookId: DEFAULT_TEXTBOOK_ID,
+      }
       d.kids.push(newKid)
       d.plans.push({ kidId: newKid.id, ...DEFAULT_PLAN })
     })
@@ -290,6 +299,7 @@ function RestorePanel({ onBack }: { onBack: () => void }) {
     setBusy(true)
     try {
       await verifyLoginCode(email.trim(), sent.verificationId, sent.isExistingUser, code.trim())
+      rememberCloudEmail(email.trim())
       window.dispatchEvent(new CustomEvent('auth-changed'))
       const remote = await pullState()
       if (!remote) {
