@@ -1,6 +1,6 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
 const CHROME = chromePath()
@@ -41,21 +41,27 @@ try {
   await page.getByRole('button', { name: '导入', exact: true }).click()
   await page.getByText(/导入完成：新增 6/).waitFor()
   await page.getByRole('button', { name: '退出' }).click()
-  await page.getByText('小达').click()
+  await enterKid(page, '小达')
   await page.getByText('今天要做的事').waitFor()
   log('初始化 + 导入 + 登录完成')
 
   // 进入翻卡
   await page.getByRole('button', { name: '开始' }).first().click()
   const prevBtn = page.getByRole('button', { name: /上一个/ })
-  const nextBtn = page.getByRole('button', { name: /跳过|下一个/ })
+  const nextBtn = page.getByRole('button', { name: /下一个/ })
   await prevBtn.waitFor()
   if (!(await prevBtn.isDisabled())) fail('第 1 张时「上一个」应禁用')
-  if ((await nextBtn.innerText()).includes('下一个')) fail('未作答时按钮应显示「跳过」')
-  log('导航条渲染正确：第 1 张「上一个」禁用、按钮为「跳过」')
+  if (!(await nextBtn.innerText()).includes('下一个')) fail('导航按钮应统一显示「下一个」')
+  if (await page.getByRole('button', { name: /跳过/ }).count()) fail('不应再出现「跳过」按钮')
+  if (await page.getByRole('button', { name: /跟读/ }).count()) fail('翻卡里不应出现「跟读」按钮')
+  if (await page.getByRole('button', { name: /记一句/ }).count()) fail('翻卡里不应出现「记一句」按钮')
+  log('导航条渲染正确：按钮为「下一个」，翻卡无跟读 / 记一句')
 
   // 第 1 张：翻面 → 认识
   await page.locator('.flash-card').click()
+  const cardText = await page.locator('.flash-card').innerText()
+  if (cardText.includes('想起来了吗')) fail('翻面卡片不应再显示「想起来了吗？」')
+  if (!cardText.includes('例句：')) fail('翻面卡片例句前应显示「例句：」')
   await page.getByRole('button', { name: /认识/ }).click()
   await page.getByText(/第 2 \/ 5 个/).waitFor()
   log('作答后自动跳到第 2 张')
@@ -87,9 +93,9 @@ try {
     await page.getByRole('button', { name: /认识/ }).click()
     await page.waitForTimeout(150)
   }
-  // 最后一张用「跳过」
+  // 最后一张用「下一个」
   if (!(await page.getByText(/本组完成/).count())) {
-    await page.getByRole('button', { name: /跳过/ }).click()
+    await page.getByRole('button', { name: /下一个/ }).click()
   }
   await page.getByText(/本组完成/).waitFor()
   const finishText = await page.locator('.modal').innerText()

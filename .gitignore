@@ -26,3 +26,6 @@ test-results/
 
 # 家庭数据备份测试（含 PIN / 孩子信息，禁止入库）
 docs/backup-test.json
+
+# 冒烟脚本的临时编译产物（esbuild 生成，不入库）
+scripts/.tmp-*.mjs

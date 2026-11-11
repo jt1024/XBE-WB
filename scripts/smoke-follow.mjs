@@ -1,6 +1,6 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
 const CHROME = chromePath()
@@ -54,7 +54,7 @@ try {
 
   // 孩子登录，先翻卡把词学掉（跟读素材从已学词里挑）
   await page.getByRole('button', { name: '退出' }).click()
-  await page.getByText('小达').click()
+  await enterKid(page, '小达')
   await page.getByText('今天要做的事').waitFor()
   const labels = await page.locator('.task-item b').allInnerTexts()
   if (!labels.some((t) => t.includes('跟读练习 3 个'))) fail(`未出现跟读任务：${labels.join('|')}`)
@@ -90,10 +90,10 @@ try {
   await page.getByText(/第 2 \/ 3 个/).waitFor()
   log('自评「读得很好」后自动跳到第 2 条')
 
-  // 第 2 条：跳过
-  await page.getByRole('button', { name: /跳过/ }).click()
+  // 第 2 条：点「下一个」跳过不自评
+  await page.getByRole('button', { name: /下一个/ }).click()
   await page.getByText(/第 3 \/ 3 个/).waitFor()
-  log('第 2 条跳过成功')
+  log('第 2 条点「下一个」跳过成功')
 
   // 第 3 条：录音 + 「再练练」
   await page.getByRole('button', { name: /开始跟读/ }).click()

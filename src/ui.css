@@ -94,6 +94,15 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .task-item.done .dot { background: var(--teal); color: #fff; }
 .task-item .grow { flex: 1; }
 .task-item button { flex-shrink: 0; }
+/* 点「开始」但无词可练时的内联提示：不弹窗、不遮罩 */
+.task-hint {
+  margin-top: 8px; padding: 8px 10px;
+  border-radius: 10px; background: var(--purple-lt);
+  color: var(--tx2); font-size: 13px; line-height: 1.5;
+  display: flex; align-items: center; gap: 8px;
+}
+.task-hint span { flex: 1; }
+.task-hint button { padding: 2px 8px; font-size: 12px; }
 
 .flash-wrap { text-align: center; padding: 10px 0; }
 .flash-card {
@@ -104,6 +113,12 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .flash-card .en { font-size: 30px; font-weight: 600; letter-spacing: .5px; }
 .flash-card .zh { font-size: 20px; color: var(--tx2); }
 .flash-card .tip { font-size: 12px; color: var(--tx2); }
+/* 翻卡方向切换（英→中 / 中→英）；中→英时中文是正面主内容，需要放大 */
+.flash-mode { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; }
+.flash-mode > .muted { flex: 0 0 auto; font-size: 12px; }
+.flash-mode .seg { flex: 1 1 auto; gap: 6px; }
+.flash-mode .seg button { min-width: 0; padding: 6px 10px; font-size: 13px; }
+.flash-card .zh.front-zh { font-size: 30px; font-weight: 600; line-height: 1.35; color: var(--tx); letter-spacing: .5px; }
 .pbar { height: 8px; border-radius: 99px; background: var(--purple-lt); overflow: hidden; margin: 8px 0 14px; }
 .pbar > div { height: 100%; background: var(--purple); border-radius: 99px; transition: width .2s; }
 .score-big { font-size: 44px; font-weight: 700; color: var(--purple); text-align: center; }
@@ -244,7 +259,7 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 
 .chip.muted { background: #f1f0f8; color: var(--tx2); }
 
-/* 单元冲刺向导 */
+/* 单元挑战向导（原「单元冲刺」） */
 .field { margin-top: 14px; }
 .field > label { display: block; font-weight: 600; margin-bottom: 6px; }
 .field select { width: 100%; }
@@ -272,6 +287,10 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
   padding: 10px 14px; border-radius: 12px; font-size: 13px;
   background: var(--amber-lt); color: var(--amber);
   box-shadow: 0 4px 18px rgba(0,0,0,.12); text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+}
+.speech-diag .speech-diag-btn {
+  padding: 3px 10px; font-size: 12px; border-radius: 8px; white-space: nowrap;
 }
 
 /* 应用内 PIN 面板 */
@@ -391,3 +410,13 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
   .weekly-page { position: absolute; left: 0; top: 0; width: 100%; border: none; box-shadow: none; }
   .no-print { display: none !important; }
 }
+
+/* 顶栏「同步数据」单按钮与结果轻提示 */
+.sync-wrap { display: inline-flex; align-items: center; gap: 8px; }
+.sync-btn { white-space: nowrap; }
+.sync-msg { font-size: 12px; color: var(--teal); white-space: nowrap; }
+
+/* 登录方式切换 seg */
+.seg-row { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.seg { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 4px 14px; font-size: 12px; cursor: pointer; }
+.seg.on { border-color: var(--purple); color: var(--purple); background: var(--purple-lt, #f2effc); }

@@ -42,12 +42,15 @@ try {
   const cloudCard = page.locator('.card', { hasText: '☁️ 云同步' })
   await cloudCard.waitFor()
 
-  // 3. 未登录：应显示「获取验证码」（验证码登录流程），不应有「立即同步」
+  // 3. 未登录：默认显示「邮箱验证码」流程（另两种方式可切换），不应有「同步数据」
+  const segs = cloudCard.locator('.seg-row .seg')
+  if (await segs.count() !== 3) fail(`未登录登录方式 seg 应为 3 个，实际 ${await segs.count()}`)
+  else log('未登录：出现三种登录方式（邮箱验证码 / 邮箱密码 / 手机验证码）')
   const codeBtn = cloudCard.getByRole('button', { name: '获取验证码' })
   if (await codeBtn.count() === 0) fail('未登录时未出现「获取验证码」')
   else log('未登录：显示验证码登录流程（基线正确）')
-  if (await cloudCard.getByRole('button', { name: '立即同步' }).count() !== 0) fail('未登录时不应出现「立即同步」')
-  else log('未登录：未出现「立即同步」（基线正确）')
+  if (await cloudCard.getByRole('button', { name: '同步数据' }).count() !== 0) fail('未登录时不应出现「同步数据」')
+  else log('未登录：未出现「同步数据」（基线正确）')
 
   // 4. 模拟「本机记过同一用户邮箱」：写 localStorage 后重进家庭设置（组件重挂载读取）
   await page.evaluate(() => localStorage.setItem('english-cloud-email', 'tad@example.com'))
@@ -55,13 +58,27 @@ try {
   await page.getByRole('button', { name: '家庭设置' }).click()
   await cloudCard.waitFor()
 
-  // 5. 已记录邮箱：直接显示「立即同步」，不再弹「获取验证码」
-  if (await cloudCard.getByRole('button', { name: '立即同步' }).count() === 0) fail('记下邮箱后仍无「立即同步」')
-  else log('记下邮箱：直接显示「立即同步」✓')
+  // 5. 已记录邮箱：直接显示「同步数据」，不再弹「获取验证码」
+  if (await cloudCard.getByRole('button', { name: '同步数据' }).count() === 0) fail('记下邮箱后仍无「同步数据」')
+  else log('记下邮箱：直接显示「同步数据」✓')
   if (await cloudCard.getByRole('button', { name: '获取验证码' }).count() !== 0) fail('记下邮箱后仍出现「获取验证码」')
   else log('记下邮箱：不再弹验证码 ✓（满足简化需求）')
   if (!(await cloudCard.getByText('已登录：tad@example.com').count())) fail('未显示已登录邮箱')
   else log('已登录邮箱正确显示')
+
+  // 6. 本机邮箱 ≠ 有效令牌：dev 环境没有真会话，点「立即同步」应校验出令牌缺失，
+  //    回落到验证码登录并清掉本机邮箱，而不是真的发起上传（线上曾因此暴露
+  //    「permission denied for table family_state」的原始报错）。
+  await cloudCard.getByRole('button', { name: '同步数据' }).click()
+  await cloudCard.getByText('登录状态已失效，请重新验证邮箱').waitFor({ timeout: 10000 })
+  log('无真会话点「同步数据」：提示登录失效并回落验证码登录')
+  if (await cloudCard.getByText(/permission denied/).count()) fail('原始权限报错不应直接暴露给用户')
+  else log('原始 permission denied 报错未暴露 ✓')
+  if (await cloudCard.getByRole('button', { name: '获取验证码' }).count() === 0) fail('失效后应回到验证码登录流程')
+  else log('失效后回到验证码登录流程 ✓')
+  const remembered = await page.evaluate(() => localStorage.getItem('english-cloud-email'))
+  if (remembered) fail(`本机记住的邮箱应被清掉，实际仍为 ${remembered}`)
+  else log('本机记住的邮箱已清除 ✓')
 
   log('云同步简化回归全部通过')
 } catch (e) {

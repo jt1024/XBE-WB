@@ -6,11 +6,13 @@ import {
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
   recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
   itemsForUnits, recordSprintExposure, upsertSprint, removeSprint,
+  SPRINT_UNIT_CREDIT, sprintRewardKey, sprintRewardedUnits, awardSprintCredits,
 } from '../store'
 import type { AnswerKind } from '../store'
 import { PronounceRow, speak, sleep, stopSpeaking, loadVoices, useRecorder } from './speech'
 import { evaluateSpeech, IseConfig, IseResult } from '../ise'
 import { resolveIseConfig, recordIseUsage } from '../centralIse'
+import SyncButton from '../SyncButton'
 import { TEXTBOOK_DEFS, textbookById } from '../textbook'
 import { NotesTab, NoteComposer } from './Notes'
 import GrowthTab from './Growth'
@@ -21,6 +23,18 @@ export function useAppState(): AppState {
 
 const TIER_LABEL = { instant: '即时', privilege: '特权', big: '大件' } as const
 const TASK_ICON: Record<TaskKey, string> = { learn: '📖', review: '🔁', dictation: '✍️', follow: '🎤' }
+
+/**
+ * 点「开始」但当前范围没有可练词条时的页面内提示。
+ * 以前这里用 window.alert 拦截，会打断孩子操作；改成任务卡下方的内联说明，
+ * 不弹窗、不遮罩、按钮始终可点，也不写任何进度 / 学分。
+ */
+const EMPTY_TASK_HINT: Record<TaskKey, string> = {
+  learn: '当前教材 / 单元里还没有新词可翻。让家长在「内容管理 → 教材总览」导入词条，或换个教材 / 单元再试。',
+  review: '暂时没有到期要复习的词。先翻卡学几个，或换个教材 / 单元再试。',
+  dictation: '还没有可以听写的词。先翻卡学几个，或让家长导入词条 / 换个教材再试。',
+  follow: '还没有可以跟读的词。先翻卡学几个，或让家长导入词条 / 换个教材再试。',
+}
 
 export default function KidApp({ kidId, onExit }: { kidId: string; onExit: () => void }) {
   const s = useAppState()
@@ -41,6 +55,7 @@ export default function KidApp({ kidId, onExit }: { kidId: string; onExit: () =>
     <div>
       <div className="topbar">
         <h1>{kid.avatar} {kid.name} 的英语小屋</h1>
+        <SyncButton />
         <button className="ghost" onClick={onExit}>切换身份</button>
       </div>
       <KidHome s={s} kid={kid} />
@@ -51,6 +66,7 @@ export default function KidApp({ kidId, onExit }: { kidId: string; onExit: () =>
 function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   const [tab, setTab] = useState<'today' | 'credits' | 'notes' | 'growth' | 'sprint'>('today')
   const [session, setSession] = useState<{ key: TaskKey; items: Item[] } | null>(null)
+  const [emptyHint, setEmptyHint] = useState<TaskKey | null>(null)
   const [composer, setComposer] = useState<{ item?: Item } | null>(null)
   const date = today()
   const log = getLog(s, kid.id, date)
@@ -86,16 +102,12 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
         : key === 'follow'
           ? pickFollowItems(s, kid.id, plan.followCount)
           : pickDictationItems(s, kid.id, plan.dictationWords)
+    // 没有可练的词也不拦着「开始」：只在任务卡下方给一句内联说明，不弹窗、不进会话、不写进度。
     if (items.length === 0) {
-      window.alert(
-        key === 'learn'
-          ? '没有新词可学了——请家长在后台添加内容，或所有单词都学完啦！'
-          : key === 'review'
-            ? '暂无需要复习的内容。'
-            : '还没有学过的词可以听写/跟读，先翻卡学几个吧。',
-      )
+      setEmptyHint(key)
       return
     }
+    setEmptyHint(null)
     setSession({ key, items })
   }
 
@@ -126,6 +138,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
                   if (k) { k.activeTextbookId = v; k.activeUnit = undefined }
                 })
                 setSession(null)
+                setEmptyHint(null)
               }}
             >
               {TEXTBOOK_DEFS.filter((t) => allowed.includes(t.id)).map((t) => (
@@ -146,9 +159,10 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
                   const v = e.target.value
                   update((d) => {
                     const k = d.kids.find((x) => x.id === kid.id)
-                    if (k) k.activeUnit = v || undefined
-                  })
-                  setSession(null)
+                  if (k) k.activeUnit = v || undefined
+                })
+                setSession(null)
+                setEmptyHint(null)
                 }}
               >
                 <option value="">整本教材</option>
@@ -162,11 +176,11 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
         </div>
       </div>
       <div className="tabs">
-        <button className={tab === 'today' ? 'on' : ''} onClick={() => setTab('today')}>📅 今天</button>
-        <button className={tab === 'credits' ? 'on' : ''} onClick={() => setTab('credits')}>⭐ 我的学分</button>
-        <button className={tab === 'notes' ? 'on' : ''} onClick={() => setTab('notes')}>📝 我的笔记</button>
+        <button className={tab === 'today' ? 'on' : ''} onClick={() => setTab('today')}>📅 今天打卡</button>
+        <button className={tab === 'sprint' ? 'on' : ''} onClick={() => setTab('sprint')}>🚀 单元挑战</button>
+        <button className={tab === 'credits' ? 'on' : ''} onClick={() => setTab('credits')}>⭐ 学分</button>
+        <button className={tab === 'notes' ? 'on' : ''} onClick={() => setTab('notes')}>📝 笔记</button>
         <button className={tab === 'growth' ? 'on' : ''} onClick={() => setTab('growth')}>🎯 成长</button>
-        <button className={tab === 'sprint' ? 'on' : ''} onClick={() => setTab('sprint')}>🚀 冲刺</button>
       </div>
 
       {tab === 'today' && (
@@ -195,6 +209,12 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
                     {!t.done && t.key === 'review' && <div className="muted">今天到期 {due} 个</div>}
                     {!t.done && t.key === 'follow' && <div className="muted">听原音 → 跟读 → 听自己</div>}
                     {!t.done && t.key === 'dictation' && <div className="muted">听音写单词，写完拍照批改</div>}
+                    {emptyHint === t.key && (
+                      <div className="task-hint" role="status">
+                        <span>{EMPTY_TASK_HINT[t.key]}</span>
+                        <button className="ghost" onClick={() => setEmptyHint(null)}>收起</button>
+                      </div>
+                    )}
                   </div>
                   <button className={t.done ? '' : 'primary'} disabled={t.done} onClick={() => startTask(t.key)}>
                     {t.done ? '已完成' : '开始'}
@@ -206,7 +226,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
           <div className="card">
             <h2>📋 怎么学</h2>
             <p className="muted">
-              <b>翻卡</b>：看英文想中文，翻面检查，顺便点「听原音」「跟读」练发音。<br />
+              <b>翻卡</b>：默认看英文想中文，也能切成「中 → 英」看中文想英文；翻面检查，点「听原音」熟悉发音；想练开口就去单独的「跟读练习」。<br />
               <b>复习</b>：系统按遗忘规律挑出该复习的词，越熟的词出现得越少。<br />
               <b>听写</b>：听发音在纸上写，写完拍照给家长看，再把写的词输进去自动批改，写错的词会自动回到复习清单。
             </p>
@@ -233,7 +253,6 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
         <FlashSession
           kidId={kid.id}
           items={session.items}
-          onNote={(item) => setComposer({ item })}
           onFinish={(items, known) => {
             markDone(session.key)
             setSession(null)
@@ -288,7 +307,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   )
 }
 
-/* ===== 单元冲刺（P2）：多选同教材 Unit，一次过完，独立于每日任务 ===== */
+/* ===== 单元挑战（原「单元冲刺」）：多选同教材 Unit，一次过完；独立于每日任务，按 Unit 发学分 ===== */
 
 const SPRINT_TYPE_LABEL: Record<ItemType, string> = { word: '单词', phrase: '词组', sentence: '例句' }
 
@@ -298,9 +317,27 @@ function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; act
     textbookId: string; unitNames: string[]; mode: 'all' | 'review'; typeFilter: ItemType[]
   } | null>(null)
   const [sprint, setSprint] = useState<UnitSprint | null>(null)
+  const [rewardMsg, setRewardMsg] = useState('')
 
   if (sprint) {
-    return <SprintSession s={s} kid={kid} sprint={sprint} setSprint={setSprint} onClose={() => setSprint(null)} />
+    return (
+      <SprintSession
+        s={s}
+        kid={kid}
+        sprint={sprint}
+        setSprint={setSprint}
+        onClose={(earned) => {
+          setSprint(null)
+          // 中途退出不传 earned，只有点「完成」结算后才提示
+          if (earned === undefined) return
+          setRewardMsg(
+            earned > 0
+              ? `🎉 单元挑战完成，获得 ${earned} 学分！`
+              : '单元挑战完成，这些单元之前已领过学分，本次不重复发放。',
+          )
+        }}
+      />
+    )
   }
   if (wizard) {
     return (
@@ -317,11 +354,20 @@ function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; act
   }
   return (
     <div>
+      {rewardMsg && (
+        <div className="card" style={{ background: 'var(--teal-lt)', borderColor: '#bfe8d9' }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <b>{rewardMsg}</b>
+            <button className="ghost" onClick={() => setRewardMsg('')}>知道了</button>
+          </div>
+        </div>
+      )}
       <div className="card">
-        <h2>🚀 单元冲刺</h2>
+        <h2>🚀 单元挑战</h2>
         <p className="muted">
           想一天学完或复习完一整个（或多个）单元？多选单元，一口气过完。
-          冲刺只更新记忆进度，<b>不计入今日任务、不发放学分、不影响连续打卡</b>。
+          <b>每完成一个单元 +10 学分</b>（同一单元只领一次）；
+          挑战只更新记忆进度，<b>不计入今日任务、不影响连续打卡</b>。
         </p>
       </div>
       {mySprints.map((sp) => {
@@ -338,7 +384,7 @@ function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; act
               </div>
               <button
                 className="ghost warn"
-                onClick={() => { if (window.confirm('放弃这次冲刺的进度？')) update((d) => removeSprint(d, sp.id)) }}
+                onClick={() => { if (window.confirm('放弃这次单元挑战的进度？')) update((d) => removeSprint(d, sp.id)) }}
               >
                 放弃
               </button>
@@ -350,7 +396,7 @@ function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; act
       })}
       <div className="card">
         <button className="primary" onClick={() => setWizard({ textbookId: activeId, unitNames: [], mode: 'all', typeFilter: ['word', 'phrase', 'sentence'] })}>
-          ＋ 新建冲刺
+          ＋ 新建单元挑战
         </button>
       </div>
     </div>
@@ -375,14 +421,16 @@ function SprintWizard({
   const toggleType = (t: ItemType) => setTypeFilter((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]))
   const count = def ? itemsForUnits(s, kid.id, textbookId, unitNames, typeFilter, mode).length : 0
   const canStart = unitNames.length > 0 && typeFilter.length > 0
+  const rewarded = new Set(sprintRewardedUnits(s))
+  const rewardPreview = unitNames.filter((u) => !rewarded.has(sprintRewardKey(kid.id, textbookId, u))).length * SPRINT_UNIT_CREDIT
   const books = TEXTBOOK_DEFS.filter((t) => allowed.includes(t.id))
 
   return (
     <div className="overlay">
       <div className="modal">
-        <h2>新建单元冲刺</h2>
+        <h2>新建单元挑战</h2>
         <div className="field">
-          <label>教材（冲刺不跨教材）</label>
+          <label>教材（单元挑战不跨教材）</label>
           <select value={textbookId} onChange={(e) => { setTextbookId(e.target.value); setUnitNames([]) }}>
             {books.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
@@ -415,6 +463,9 @@ function SprintWizard({
           </div>
         </div>
         <div className="muted">本次共 {count} 条 {count === 0 && '（请至少选 1 个单元和 1 种类型）'}</div>
+        <div className="muted" style={{ marginTop: 4 }}>
+          全部过关可得 ⭐ {rewardPreview} 学分（每个 Unit {SPRINT_UNIT_CREDIT} 分，已领过的单元不重复发）
+        </div>
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 10, gap: 8 }}>
           <button className="ghost" onClick={onCancel}>取消</button>
           <button
@@ -428,7 +479,7 @@ function SprintWizard({
               onStart(sp)
             }}
           >
-            开始冲刺（{count} 条）
+            开始挑战（{count} 条）
           </button>
         </div>
       </div>
@@ -441,7 +492,8 @@ function SprintSession({
 }: {
   s: AppState; kid: Kid; sprint: UnitSprint
   setSprint: (sp: UnitSprint) => void
-  onClose: () => void
+  /** 不传 earned = 中途退出；传数字 = 点「完成」结算后的实发学分 */
+  onClose: (earned?: number) => void
 }) {
   const all = useMemo(
     () => itemsForUnits(s, kid.id, sprint.textbookId, sprint.unitNames, sprint.typeFilter, sprint.mode),
@@ -471,6 +523,11 @@ function SprintSession({
   }
 
   if (finished) {
+    const rewarded = new Set(sprintRewardedUnits(s))
+    const freshUnits = sprint.unitNames.filter(
+      (u) => !rewarded.has(sprintRewardKey(kid.id, sprint.textbookId, u)),
+    ).length
+    const preview = freshUnits * SPRINT_UNIT_CREDIT
     return (
       <div className="overlay">
         <div className="modal flash-wrap">
@@ -478,10 +535,26 @@ function SprintSession({
           <div className="score-big">{doneCount}/{total}</div>
           <p className="muted">
             {sprint.unitNames.join('、')} 已经全部过一遍，记忆进度已更新。
-            注意：这不影响今天的任务，明天按遗忘规律该复习的词照常会出现。
+            {preview > 0
+              ? `完成 ${sprint.unitNames.length} 个单元挑战，可获得 ⭐ ${preview} 学分（每个单元 ${SPRINT_UNIT_CREDIT} 分）。`
+              : '这些单元之前已领过学分，本次不重复发放。'}
+            <br />
+            注意：这不影响今天的任务与连续打卡，明天按遗忘规律该复习的词照常会出现。
           </p>
           <div className="row" style={{ justifyContent: 'center' }}>
-            <button className="primary" onClick={() => { update((d) => removeSprint(d, sprint.id)); onClose() }}>完成</button>
+            <button
+              className="primary"
+              onClick={() => {
+                let earned = 0
+                update((d) => {
+                  earned = awardSprintCredits(d, sprint)
+                  removeSprint(d, sprint.id)
+                })
+                onClose(earned)
+              }}
+            >
+              完成
+            </button>
           </div>
         </div>
       </div>
@@ -493,7 +566,7 @@ function SprintSession({
       <div className="modal">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <span className="chip">{doneCount}/{total}</span>
-          <button className="ghost" onClick={onClose}>中途退出（进度已保存）</button>
+          <button className="ghost" onClick={() => onClose()}>中途退出（进度已保存）</button>
         </div>
         <div className="pbar"><div style={{ width: `${total ? (doneCount / total) * 100 : 0}%` }} /></div>
         <div className="flash-card" onClick={() => setFlipped(!flipped)}>
@@ -531,17 +604,35 @@ function SprintSession({
   )
 }
 
+/**
+ * 翻卡方向：'en2zh' = 看英文想中文（原有行为），'zh2en' = 看中文想英文。
+ * 纯 UI 偏好，只存本机 localStorage，不进 AppState / 不随云同步整包覆盖。
+ * 按孩子隔离：两个孩子共用一台设备时，各自的方向互不影响。
+ */
+type FlashMode = 'en2zh' | 'zh2en'
+const FLASH_MODE_KEY = 'english-home-flash-mode'
+const flashModeKey = (kidId: string) => `${FLASH_MODE_KEY}:${kidId}`
+function readFlashMode(kidId: string): FlashMode {
+  try {
+    return localStorage.getItem(flashModeKey(kidId)) === 'zh2en' ? 'zh2en' : 'en2zh'
+  } catch {
+    return 'en2zh'
+  }
+}
+
+/** 翻卡学新词 / 复习巩固：只听原音 + 翻面作答，不放跟读录音与「记一句」入口 */
 function FlashSession({
-  kidId, items, onFinish, onClose, onNote,
+  kidId, items, onFinish, onClose,
 }: {
   kidId: string
   items: Item[]
   onFinish: (items: Item[], knownCount: number) => void
   onClose: () => void
-  onNote?: (item: Item) => void
 }) {
   const [idx, setIdx] = useState(0)
   const [flipped, setFlipped] = useState(false)
+  /** 本次会话的翻卡方向，默认英→中；按孩子记到本机，下次进翻卡仍是上次选择 */
+  const [mode, setMode] = useState<FlashMode>(() => readFlashMode(kidId))
   /** 本次会话的作答记录：用于回退改答案时撤销上一次记录，避免重复计分 */
   const [answers, setAnswers] = useState<Map<string, { kind: AnswerKind; before: ItemProgress | null }>>(new Map())
   const finished = idx >= items.length
@@ -590,6 +681,15 @@ function FlashSession({
     setIdx(next)
   }
 
+  /** 切换方向时把当前卡翻回正面：避免「已翻面看过答案」的状态被带到另一种方向 */
+  const switchMode = (m: FlashMode) => {
+    if (m === mode) return
+    stopSpeaking()
+    setFlipped(false)
+    setMode(m)
+    try { localStorage.setItem(flashModeKey(kidId), m) } catch { /* 隐私模式下写不了，忽略即可 */ }
+  }
+
   if (finished) {
     const skipped = items.length - answers.size
     return (
@@ -618,28 +718,41 @@ function FlashSession({
           <button className="ghost" onClick={onClose}>中途退出</button>
         </div>
         <div className="pbar"><div style={{ width: `${(idx / items.length) * 100}%` }} /></div>
+        <div className="flash-mode">
+          <span className="muted">翻卡方向</span>
+          <div className="seg" role="group" aria-label="翻卡方向">
+            <button className={mode === 'en2zh' ? 'on' : ''} onClick={() => switchMode('en2zh')}>英 → 中</button>
+            <button className={mode === 'zh2en' ? 'on' : ''} onClick={() => switchMode('zh2en')}>中 → 英</button>
+          </div>
+        </div>
         <div className="flash-card" onClick={() => setFlipped(!flipped)}>
-          <div className="en">{cur.en}</div>
-          {flipped ? (
+          {!flipped ? (
             <>
+              {mode === 'zh2en'
+                ? <div className="zh front-zh">{cur.zh}</div>
+                : <div className="en">{cur.en}</div>}
+              <div className="tip">
+                {mode === 'zh2en'
+                  ? '点卡片翻面看英文 · 先自己想一想'
+                  : '点卡片翻面看中文 · 先听听发音'}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="en">{cur.en}</div>
               {cur.ipa && <div className="muted">{cur.ipa}</div>}
               <div className="zh">{cur.zh}</div>
               {cur.example && (
                 <div className="muted" style={{ marginTop: 8 }}>
-                  {cur.example}
+                  例句：{cur.example}
                   {cur.exampleZh ? `（${cur.exampleZh}）` : ''}
                 </div>
               )}
-              <div className="tip">想起来了吗？</div>
             </>
-          ) : (
-            <div className="tip">点卡片翻面看中文 · 先听听发音</div>
           )}
         </div>
-        <PronounceRow text={cur.en} compact />
-        <div className="row" style={{ justifyContent: 'center', marginTop: 4 }}>
-          <button className="ghost" onClick={() => onNote?.(cur)}>📝 记一句 · 这个词的想法</button>
-        </div>
+        {/* 中→英时正面播放英文等于直接给答案，听原音只在翻面后出现 */}
+        {(mode === 'en2zh' || flipped) && <PronounceRow text={cur.en} compact listenOnly />}
 
         {curAnswered && (
           <div className="marked">
@@ -657,7 +770,7 @@ function FlashSession({
         <div className="card-nav">
           <button className="ghost" onClick={goPrev} disabled={idx === 0}>← 上一个</button>
           <span className="muted">第 {idx + 1} / {items.length} 个</span>
-          <button className="ghost" onClick={goNext}>{curAnswered ? '下一个 →' : '跳过 →'}</button>
+          <button className="ghost" onClick={goNext}>下一个 →</button>
         </div>
       </div>
     </div>
@@ -892,7 +1005,7 @@ function FollowSession({
         <div className="card-nav">
           <button className="ghost" onClick={() => goTo(Math.max(0, idx - 1))} disabled={idx === 0}>← 上一个</button>
           <span className="muted">第 {idx + 1} / {items.length} 个</span>
-          <button className="ghost" onClick={skip}>{chosen ? '下一个 →' : '跳过 →'}</button>
+          <button className="ghost" onClick={skip}>下一个 →</button>
         </div>
       </div>
     </div>

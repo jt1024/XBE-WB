@@ -1,6 +1,6 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
@@ -71,16 +71,20 @@ try {
 
   // 5. 孩子登录
   await page.getByRole('button', { name: '退出' }).click()
-  await page.getByText('小达').click()
+  await enterKid(page, '小达')
   await page.getByText('今天要做的事').waitFor()
   const taskLabels = await page.locator('.task-item b').allInnerTexts()
   if (!taskLabels.some((t) => t.includes('听写 3 个'))) fail(`未出现听写任务，实际任务：${taskLabels.join('|')}`)
   log(`每日任务生成正确：${taskLabels.join(' / ')}`)
 
-  // 6. 翻卡 5 张（带发音按钮）
+  // 6. 翻卡 5 张：只保留「听原音」，去掉跟读 / 记一句 / 跳过
   await page.getByRole('button', { name: '开始' }).first().click()
   await page.getByRole('button', { name: /听原音/ }).first().waitFor()
-  log('翻卡内已出现「听原音 / 跟读」按钮')
+  if (await page.getByRole('button', { name: /跟读/ }).count()) fail('翻卡里不应再有「跟读」按钮')
+  if (await page.getByRole('button', { name: /记一句/ }).count()) fail('翻卡里不应再有「记一句」按钮')
+  if (await page.getByRole('button', { name: /跳过/ }).count()) fail('翻卡里不应再有「跳过」按钮')
+  await page.getByRole('button', { name: /下一个/ }).waitFor()
+  log('翻卡简化生效：只有「听原音」，导航按钮统一为「下一个」')
   for (let i = 0; i < 5; i++) {
     await page.locator('.flash-card').click()
     await page.getByRole('button', { name: /认识/ }).click()

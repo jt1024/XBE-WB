@@ -330,7 +330,7 @@ function NoteCard({ note }: { note: LearningNote }) {
   )
 }
 
-/* ---------------- 孩子端「我的笔记」Tab ---------------- */
+/* ---------------- 孩子端「笔记」Tab ---------------- */
 
 export function NotesTab({ s, kid, onNew }: { s: AppState; kid: Kid; onNew: () => void }) {
   const all = useNotes()
@@ -341,7 +341,7 @@ export function NotesTab({ s, kid, onNew }: { s: AppState; kid: Kid; onNew: () =
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
-            <h2 style={{ margin: 0 }}>📝 我的笔记</h2>
+            <h2 style={{ margin: 0 }}>📝 笔记</h2>
             <div className="muted" style={{ marginTop: 4 }}>
               已经记了 {mine.length} 条 · {cloud.signedIn ? (cloud.error ? `同步异常：${cloud.error}` : '已开启跨设备同步') : '只存在这台设备，登录后自动同步'}
             </div>
@@ -351,7 +351,7 @@ export function NotesTab({ s, kid, onNew }: { s: AppState; kid: Kid; onNew: () =
       </div>
       {mine.length === 0 && (
         <div className="card empty">
-          还没有笔记。翻卡时想到什么，点卡片下面的「📝 记一句」就可以写下来或说下来。
+          还没有笔记。想到什么点上面的「写一条笔记」就能写下来或说下来，还能在下拉里关联到某个词条。
         </div>
       )}
       {mine.map((n) => <NoteCard key={n.id} note={n} />)}

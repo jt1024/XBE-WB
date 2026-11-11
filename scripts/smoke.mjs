@@ -1,6 +1,6 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
 const CHROME = chromePath()
@@ -66,7 +66,7 @@ try {
 
   // 6. 退出，孩子登录
   await page.getByRole('button', { name: '退出' }).click()
-  await page.getByText('小达').click()
+  await enterKid(page, '小达')
   await page.getByText('今天要做的事').waitFor()
   log('孩子 PIN 登录通过')
 
@@ -91,7 +91,7 @@ try {
   log(`学分记账正确：${total} 分，任务完成 ${doneTasks} 项`)
 
   // 9. 兑换申请 -> 家长审批
-  await page.getByRole('button', { name: /我的学分/ }).click()
+  await page.getByRole('button', { name: '⭐ 学分' }).click()
   await page.getByText('兑换商店').waitFor()
   const before = await page.locator('.num').first().innerText()
   log(`学分页可用余额：${before}`)

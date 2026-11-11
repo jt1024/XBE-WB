@@ -1,6 +1,6 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
 const CHROME = chromePath()
@@ -64,7 +64,7 @@ try {
 
   // 孩子端：学几个词 → 跟读 → 录音触发评测
   await page.getByRole('button', { name: '退出' }).click()
-  await page.getByText('小达').click()
+  await enterKid(page, '小达')
   await page.getByText('今天要做的事').waitFor()
   await page.getByRole('button', { name: '开始' }).first().click()
   for (let i = 0; i < 5; i++) {

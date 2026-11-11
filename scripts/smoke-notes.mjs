@@ -10,7 +10,7 @@
  */
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173'
 const log = (m) => console.log('· ' + m)
@@ -43,8 +43,8 @@ try {
   await page.getByText('英语自学屋').first().waitFor()
 
   // ---------- 1. 孩子端文字笔记 ----------
-  await page.locator('.role-card', { hasText: '小达' }).click()
-  await page.getByRole('button', { name: '📝 我的笔记' }).click()
+  await enterKid(page, '小达')
+  await page.getByRole('button', { name: '📝 笔记' }).click()
   await page.getByRole('button', { name: '写一条笔记' }).click()
   await page.locator('.modal textarea').first().fill('space travel 的 travel 我老写成 travle')
   await page.getByRole('button', { name: '保存笔记' }).click()

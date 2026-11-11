@@ -1,6 +1,6 @@
 /**
  * 多教材导入回归：
- * 1. 总览按登记表分两组（五上 8 单元 / 一上 6 单元），一上没有 Review/Unit 7；
+ * 1. 总览按登记表分九组（五上 8 单元 / 一上 6 单元 / 小芮大班 12 单元 / 雅思1–6 各 12 单元），一上没有 Review/Unit 7；
  * 2. 两本教材 CSV 各自导入，均被识别为教材单元（不出现「自定义单元」重复区）；
  * 3. 「整册覆盖」只清本次 CSV 所属教材，另一本一条不少；
  * 4. 错位 CSV 整次拒绝、文件导入可一键修复；
@@ -73,7 +73,7 @@ try {
   }
 
   // 1. 教材总览默认折叠，点击分组头才展开该教材的全部单元；结构仍来自登记表
-  assert(await heads.count() === 2, `总览按登记表分两组教材（实际 ${await heads.count()} 组）`)
+  assert(await heads.count() === 9, `总览按登记表分九组教材（实际 ${await heads.count()} 组）`)
   assert(await grids.count() === 0, '默认折叠：未展开时不渲染任何单元网格')
   assert((await heads.nth(0).getAttribute('aria-expanded')) === 'false', '第一本默认 aria-expanded=false')
   const emptyHead = await heads.nth(0).innerText()
@@ -113,7 +113,7 @@ try {
   await back()
   const c0 = await counts()
   assert(c0.total === 283 && c0.g5 === 227 && c0.g1 === 56, `两本合计 283 条（五上 ${c0.g5} / 一上 ${c0.g1}）`)
-  assert(await grids.count() === 2, '仍只有两组教材卡片')
+  assert(await grids.count() === 2, '仍只有前两本教材处于展开状态（第三本未展开）')
   assert(!(await page.getByText('自定义单元').count()), '一上单元未被误判为「自定义单元」')
   const allText = [
     ...(await grids.nth(0).locator('.unit-card').allTextContents()),
@@ -193,8 +193,8 @@ try {
   if (!scope.ok) {
     log('跳过选词隔离断言（非 dev server，/src/store.ts 不可动态导入）：' + scope.err)
   } else {
-    // 空数组 = 默认全部教材（老数据 / 旧版线上初始化不会写这个字段），与显式两本等价
-    assert(scope.kidIds.length === 2 || scope.kidIds.length === 0,
+    // 空数组 = 默认全部教材（老数据 / 旧版线上初始化不会写这个字段），与显式全部等价
+    assert(scope.kidIds.length === 9 || scope.kidIds.length === 0,
       `孩子默认可学全部教材（授权列表 ${scope.kidIds.length} 本；空 = 全部）`)
     assert(scope.a === 56 && scope.b === 227, `scopedItems 按教材隔离（一上 ${scope.a} / 五上 ${scope.b}）`)
     assert(scope.aPrefixes.length > 0 && scope.aPrefixes.every((p) => p.startsWith('英语口语')), '选一上时只翻一上的词')

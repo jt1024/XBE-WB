@@ -146,7 +146,7 @@ export default function NotesTimeline({ s }: { s: AppState }) {
 
       {filtered.length === 0 && (
         <div className="card empty">
-          还没有符合条件的笔记。孩子端「📝 我的笔记」或翻卡时的「记一句」会写到这里。
+          还没有符合条件的笔记。孩子端「📝 笔记」里点「写一条笔记」就会写到这里。
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import { AppState, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
 import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId } from './textbook'
+import { LEARNING_KEYS, mergeLearningValue } from './syncMerge'
 
 const KEY = 'english-home-v1'
 export const DEFAULT_PLAN: Omit<Plan, 'kidId'> = {
@@ -50,6 +51,7 @@ export function defaultState(): AppState {
     dictations: [],
     follows: [],
     sprints: [],
+    sprintRewards: [],
     settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
   }
 }
@@ -165,12 +167,108 @@ export function update(fn: (s: AppState) => void) {
   listeners.forEach((l) => l())
 }
 
+/* ======== 整包覆盖前的学习域自动备份（11-11 数据丢失事故兜底） ========
+ * 云端是单行整包 upsert、localStorage 也没有撤销历史，一旦被旧包覆盖就找不回来。
+ * 这里在每次 replaceState 前留一份「本机学习域」快照（不含 6964 条词条的内容域，
+ * 体积只有几十 KB～几百 KB，不会撑爆 5MB），家长后台可一键补回。
+ * ==================================================================== */
+const LEARNING_BACKUP_KEY = 'english-home-learning-backup'
+
+export interface LearningBackup {
+  at: number
+  reason: string
+  counts: Record<string, number>
+  data: Partial<AppState>
+}
+
+function learningSnapshot(s: AppState): Partial<AppState> {
+  const out: Record<string, unknown> = {}
+  for (const k of LEARNING_KEYS) out[k as string] = (s as any)[k]
+  return out as Partial<AppState>
+}
+
+function hasLearningData(snap: Partial<AppState>): boolean {
+  return LEARNING_KEYS.some((k) => Array.isArray((snap as any)[k]) && (snap as any)[k].length > 0)
+}
+
+export function readLearningBackup(): LearningBackup | null {
+  try {
+    const raw = localStorage.getItem(LEARNING_BACKUP_KEY)
+    if (!raw) return null
+    const p = JSON.parse(raw)
+    if (p && typeof p.at === 'number' && p.data && hasLearningData(p.data)) return p as LearningBackup
+  } catch { /* 坏备份忽略 */ }
+  return null
+}
+
+export function clearLearningBackup(): void {
+  try { localStorage.removeItem(LEARNING_BACKUP_KEY) } catch { /* ignore */ }
+}
+
+/**
+ * 只有「next 会丢掉本机独有的学习记录」时才写备份。
+ * 正常 smartSync 的合并结果是本机超集（只补行不删行），不能留误报提示吓到家长；
+ * 云端旧包清空 / 从云端恢复用旧包，才会出现本机独有行。
+ */
+function backupBeforeOverwrite(next: AppState): void {
+  const snap = learningSnapshot(getState())
+  if (!hasLearningData(snap)) return
+  const nextSnap = learningSnapshot(next)
+  let wouldLoseRows = false
+  for (const k of LEARNING_KEYS) {
+    // 以 next 为底补入本机独有行：added > 0 说明本机有数据会被这次覆盖抹掉
+    if (mergeLearningValue(k as string, (nextSnap as any)[k], (snap as any)[k]).added > 0) {
+      wouldLoseRows = true
+      break
+    }
+  }
+  if (!wouldLoseRows) return
+  const json = JSON.stringify(snap)
+  const old = readLearningBackup()
+  if (old && JSON.stringify(old.data) === json) return
+  const counts: Record<string, number> = {}
+  for (const k of LEARNING_KEYS) {
+    const v = (snap as any)[k]
+    if (Array.isArray(v) && v.length) counts[k as string] = v.length
+  }
+  try {
+    localStorage.setItem(LEARNING_BACKUP_KEY, JSON.stringify({
+      at: Date.now(), reason: '整包覆盖前自动备份', counts, data: snap,
+    }))
+  } catch { /* localStorage 满：放弃备份，不影响同步主流程 */ }
+}
+
+/**
+ * 把最近一次覆盖前的学习域快照补回当前状态（按行去重，冲突保留当前，避免重复计分）。
+ * 走 update() → 自动触发 schedulePush，恢复的数据会一并上传云端。
+ */
+export function restoreLearningBackup(): { keys: number; rows: number } {
+  const b = readLearningBackup()
+  if (!b) return { keys: 0, rows: 0 }
+  let keys = 0
+  let rows = 0
+  update((s) => {
+    for (const k of LEARNING_KEYS) {
+      const cur = (s as any)[k]
+      const r = mergeLearningValue(k as string, cur, (b.data as any)[k])
+      if (JSON.stringify(r.value) !== JSON.stringify(cur)) {
+        (s as any)[k] = r.value
+        rows += r.added
+        keys++
+      }
+    }
+  })
+  return { keys, rows }
+}
+
 export function replaceState(next: AppState) {
+  backupBeforeOverwrite(next)
   const base = defaultState()
   current = {
     ...base,
     ...next,
     sprints: Array.isArray(next.sprints) ? next.sprints : [],
+    sprintRewards: Array.isArray(next.sprintRewards) ? next.sprintRewards : [],
     settings: { ...base.settings, ...(next.settings || {}) },
   }
   save(current)
@@ -483,7 +581,7 @@ export function itemsForTextbook(s: AppState, textbookId?: string): Item[] {
   return s.items.filter((i) => unitIds.has(i.unitId))
 }
 
-/* ---------------- 单元冲刺（P2，独立于每日任务 / DailyLog） ---------------- */
+/* ---------------- 单元挑战（原「单元冲刺」，独立于每日任务 / DailyLog） ---------------- */
 
 /** 旧数据 / 云端整包可能缺 sprints 字段，读前确保是数组 */
 export function migrateSprints(s: AppState): boolean {
@@ -492,7 +590,7 @@ export function migrateSprints(s: AppState): boolean {
 }
 
 /**
- * 冲刺选词：按教材 + 多个单元 + 类型过滤，并按单元在登记表里的顺序排序。
+ * 单元挑战选词：按教材 + 多个单元 + 类型过滤，并按单元在登记表里的顺序排序。
  * mode='review' 只取孩子已经见过（seen>0）的词，用于「单元自测 / 过关」；
  * mode='all' 取全部（含未学的），用于「整单元过一遍」。
  */
@@ -501,7 +599,7 @@ export function itemsForUnits(
 ): Item[] {
   const def = textbookById(textbookId)
   const prefix = def?.unitPrefix ?? ''
-  // 冲刺存的 unitNames 是登记表里的短名（如 'Unit 1'），单元名带教材前缀，需还原再匹配
+  // 挑战存的 unitNames 是登记表里的短名（如 'Unit 1'），单元名带教材前缀，需还原再匹配
   const fullNames = new Set(unitNames.map((u) => prefix + u))
   const types = new Set(typeFilter)
   const unitIndex = new Map((def?.units ?? []).map((u, i) => [prefix + u, i]))
@@ -522,10 +620,10 @@ export function itemsForUnits(
 }
 
 /**
- * 冲刺写 SM-2 进度：更新 seen / known / wrong / lastAt，并做间隔调度。
+ * 单元挑战写 SM-2 进度：更新 seen / known / wrong / lastAt，并做间隔调度。
  * 但与「今天任务」不同：未到期的词不往前移动 dueAt，避免「一天过完整个单元
  * → 明天大量已学词同时到期 → 超出每日复习上限」的复习雪崩。新词与已到期词照常调度。
- * 不在此处发放学分 / 写 DailyLog / 动连续打卡（由调用方保证不调 completeTask）。
+ * 不在此处发放学分（由通关时的 awardSprintCredits 统一结算）/ 不写 DailyLog / 不动连续打卡。
  */
 export function recordSprintExposure(s: AppState, kidId: string, itemId: string, kind: AnswerKind) {
   const p = ensureProgress(s, kidId, itemId)
@@ -548,6 +646,39 @@ export function upsertSprint(s: AppState, sp: UnitSprint) {
 export function removeSprint(s: AppState, id: string) {
   if (!Array.isArray(s.sprints)) s.sprints = []
   s.sprints = s.sprints.filter((x) => x.id !== id)
+}
+
+/* ---------------- 单元挑战学分（2026-11-09 19:46 拍板） ---------------- */
+
+/** 每完成一个单元的挑战发 10 学分；同一孩子 × 教材 × 单元只发一次，防止反复挑战刷分 */
+export const SPRINT_UNIT_CREDIT = 10
+
+export function sprintRewardKey(kidId: string, textbookId: string, unitName: string): string {
+  return `${kidId}|${textbookId}|${unitName}`
+}
+
+/** 已领过学分的单元键；旧数据 / 云端整包缺字段时按空数组处理 */
+export function sprintRewardedUnits(s: AppState): string[] {
+  return Array.isArray(s.sprintRewards) ? s.sprintRewards : []
+}
+
+/**
+ * 结算一次已全部过关的单元挑战：逐个 Unit 发分，返回本次实发分数。
+ * 幂等（按 sprintRewards 去重），可在「完成」按钮里安全调用；只写 ledger 与 sprintRewards，
+ * 不写 DailyLog / 不调 completeTask，因此不影响今日完成与连续打卡。
+ */
+export function awardSprintCredits(s: AppState, sp: UnitSprint): number {
+  if (!Array.isArray(s.sprintRewards)) s.sprintRewards = []
+  const book = textbookById(sp.textbookId)?.shortName ?? sp.textbookId
+  let earned = 0
+  for (const u of sp.unitNames) {
+    const key = sprintRewardKey(sp.kidId, sp.textbookId, u)
+    if (s.sprintRewards.includes(key)) continue
+    s.sprintRewards.push(key)
+    addCredits(s, sp.kidId, SPRINT_UNIT_CREDIT, `单元挑战：${book} · ${u}`)
+    earned += SPRINT_UNIT_CREDIT
+  }
+  return earned
 }
 
 export interface ReportStats {

@@ -45,9 +45,10 @@ export interface Item {
 }
 
 /**
- * 单元冲刺：孩子一次性「学完 / 复习完」一个或多个同教材单元的独立通道。
- * 与每日任务（DailyLog）完全隔离：不计入今日完成、不发放学分、不影响连续打卡。
- * 多选 Unit 仅用于冲刺（决策 1）；日常任务仍用单值 activeUnit（不数组化，避免云同步歧义）。
+ * 单元挑战（原「单元冲刺」）：孩子一次性「学完 / 复习完」一个或多个同教材单元的独立通道。
+ * 与每日任务（DailyLog）隔离：不计入今日完成、不影响连续打卡；
+ * 但完成后按 Unit 发学分（19:46 拍板，见 store.ts 的 awardSprintCredits）。
+ * 多选 Unit 仅用于单元挑战（决策 1）；日常任务仍用单值 activeUnit（不数组化，避免云同步歧义）。
  */
 export interface UnitSprint {
   id: string
@@ -235,5 +236,7 @@ export interface AppState {
   dictations: DictationRecord[]
   follows: FollowRecord[]
   sprints: UnitSprint[]
+  /** 单元挑战已发学分的单元键 `kidId|textbookId|unitName`；可选字段，旧数据 / 云端缺字段按空数组处理 */
+  sprintRewards?: string[]
   settings: Settings
 }

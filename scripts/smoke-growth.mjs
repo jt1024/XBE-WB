@@ -6,7 +6,7 @@
  */
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
-import { enterParent } from './enter-parent.mjs'
+import { enterParent, enterKid } from './enter-parent.mjs'
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
 const log = (m) => console.log('· ' + m)
@@ -122,7 +122,8 @@ try {
   await enterParent(page)
   await page.getByText('按教材拆开看').waitFor({ timeout: 15000 })
   const select = page.getByLabel('选择报告教材')
-  assert(await select.locator('option').count() === 3, '报告教材下拉 = 全部 + 两本登记教材')
+  // 登记表现有九本（五上 / 一上 / 小芮大班 / 雅思1–6），下拉 = 全部 + 9 本
+  assert(await select.locator('option').count() === 10, '报告教材下拉 = 全部 + 九本登记教材')
   assert(await page.getByRole('button', { name: /打印这一页/ }).count() === 1, '每周一页有打印按钮')
   assert(await page.getByText('📄 每周一页').count() >= 1, '每周一页卡片在报告页可见')
   await select.selectOption('swe-gz-g1a-en')
@@ -131,7 +132,7 @@ try {
 
   // ---------- 3. 孩子端 UI：成长 Tab 三块内容 ----------
   await page.getByRole('button', { name: '退出' }).click()
-  await page.locator('.role-card', { hasText: '小达' }).click()
+  await enterKid(page, '小达')
   await page.getByRole('button', { name: '🎯 成长' }).click()
   await page.getByText('🏆 家庭内榜').waitFor({ timeout: 15000 })
   assert(await page.getByText('📈 我的最佳曲线').count() === 1, '孩子端可见个人最佳曲线')

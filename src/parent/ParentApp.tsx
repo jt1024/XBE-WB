@@ -1,7 +1,9 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
 import { AppState, ItemType, Kid, Tier } from '../types'
-import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState } from '../store'
+import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup } from '../store'
+import type { LearningBackup } from '../store'
+import { KEY_LABEL } from '../syncMerge'
 import { parseCsv, SAMPLE_CSV } from '../csv'
 import { completeItems, Draft, loadAiConfig, saveAiConfig, testAiConfig, AiConfig } from '../ai'
 import { IseConfig, loadIseConfig, testIseConfig } from '../ise'
@@ -15,9 +17,13 @@ import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitNam
 import NotesTimeline from './NotesTimeline'
 import WeeklyPage from './WeeklyPage'
 import {
-  currentSession, sendLoginCode, verifyLoginCode, syncOnLogin, signOut, schedulePush, pushState, pullState,
+  currentSession, sendLoginCode, verifyLoginCode, signInWithPassword, changePassword, smartSync, syncOnLogin, signOut,
+  schedulePush, pullState, recordSnapshotAfterRestore,
   rememberCloudEmail, recalledCloudEmail, forgetCloudEmail,
+  startPasswordSetup, finishPasswordSetup, markPasswordSet, hasPasswordSet,
 } from '../cloudSync'
+import type { PasswordSetupChallenge } from '../cloudSync'
+import SyncButton from '../SyncButton'
 
 export function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState)
@@ -33,6 +39,7 @@ export default function ParentApp({ onExit }: { onExit: () => void }) {
     <div>
       <div className="topbar">
         <h1>👨‍👩‍👧 家长后台</h1>
+        <SyncButton />
         <button className="ghost" onClick={onExit}>退出</button>
       </div>
       <div className="tabs">
@@ -211,7 +218,10 @@ function UnitOverview({ s, onOpen, expanded, onToggle }: {
         <p className="muted">
           一本教材一组，默认收起；点击教材名称展开该教材的全部单元，再点一次收起。分组头能看到单元数、词条数与完整度；空单元也会列出，方便按课本顺序整册录入。
         </p>
-        {groups.map((g) => renderGroup(g.def.id, `${g.def.name} · ${g.def.grade}${g.def.term}`, g.cards))}
+        {groups.map((g) => {
+          const suffix = g.def.gradeLabel !== undefined ? g.def.gradeLabel : `${g.def.grade}${g.def.term}`
+          return renderGroup(g.def.id, suffix ? `${g.def.name} · ${suffix}` : g.def.name, g.cards)
+        })}
         {customCards.length > 0 && renderGroup('custom', '自定义单元', customCards)}
       </div>
     </div>
@@ -1406,7 +1416,11 @@ function FamilyTab({ s }: { s: AppState }) {
   const [name, setName] = useState('')
   const [avatar, setAvatar] = useState('🐱')
   const [pin, setPin] = useState('')
-  const AV = ['🐱', '🐶', '🐰', '🦊', '🐼', '🐯', '🐸', '🦉']
+  const AV = ['🐱', '🐶', '🐰', '🦊', '🐼', '🐯', '🐸', '🦉', '🐨', '🐵', '🦁', '🐧', '🦄', '🐢', '🐬', '🐝']
+  const [editingKid, setEditingKid] = useState<string | null>(null)
+  const [ename, setEname] = useState('')
+  const [eavatar, setEavatar] = useState('🐱')
+  const [epin, setEpin] = useState('')
   const exportJson = () => {
     const blob = new Blob([JSON.stringify(getState(), null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -1492,6 +1506,17 @@ function FamilyTab({ s }: { s: AppState }) {
                   <td>{b.spendable} / {b.saved}</td>
                   <td>
                     <button
+                      className="ghost"
+                      onClick={() => {
+                        setEditingKid(editingKid === k.id ? null : k.id)
+                        setEname(k.name)
+                        setEavatar(k.avatar)
+                        setEpin(k.pin)
+                      }}
+                    >
+                      编辑
+                    </button>
+                    <button
                       className="ghost warn"
                       onClick={() => { if (window.confirm(`删除孩子「${k.name}」？`)) update((d) => { d.kids = d.kids.filter((x) => x.id !== k.id); d.plans = d.plans.filter((p) => p.kidId !== k.id) }) }}
                     >
@@ -1503,6 +1528,48 @@ function FamilyTab({ s }: { s: AppState }) {
             })}
           </tbody>
         </table>
+        {editingKid && (() => {
+          const k = s.kids.find((x) => x.id === editingKid)
+          if (!k) return null
+          return (
+            <div className="card" style={{ marginTop: 12 }}>
+              <h3 style={{ marginTop: 0 }}>编辑孩子：{k.avatar} {k.name}</h3>
+              <div className="grid4">
+                <div><label>昵称</label><input value={ename} onChange={(e) => setEname(e.target.value)} /></div>
+                <div>
+                  <label>头像</label>
+                  <div className="avatar-pick">
+                    {AV.map((a) => (
+                      <span key={a} className={a === eavatar ? 'on' : ''} onClick={() => setEavatar(a)}>{a}</span>
+                    ))}
+                  </div>
+                </div>
+                <div><label>PIN（选填，孩子登录用）</label><input value={epin} onChange={(e) => setEpin(e.target.value)} inputMode="numeric" placeholder="可留空 = 免密进入" /></div>
+                <div style={{ alignSelf: 'end' }}>
+                  <button
+                    className="primary"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      if (!ename.trim()) { window.alert('需要昵称'); return }
+                      if (epin && !/^\d{4,6}$/.test(epin)) { window.alert('PIN 为 4-6 位数字（可留空）'); return }
+                      update((d) => {
+                        const kk = d.kids.find((x) => x.id === editingKid)
+                        if (!kk) return
+                        kk.name = ename.trim()
+                        kk.avatar = eavatar
+                        kk.pin = epin
+                      })
+                      setEditingKid(null)
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+              <p className="muted" style={{ marginTop: 8 }}>设置了 PIN 的孩子，下次进入需要选自己的头像并输入 PIN；清除 PIN 后免密直接进入。</p>
+            </div>
+          )
+        })()}
         <h2 style={{ marginTop: 16 }}>添加孩子</h2>
         <div className="grid4">
           <div><label>昵称</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
@@ -1560,15 +1627,32 @@ function FamilyTab({ s }: { s: AppState }) {
 }
 
 function SyncPanel() {
+  const [method, setMethod] = useState<'emailOtp' | 'emailPwd' | 'phoneOtp'>('emailOtp')
   const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  const [pwd, setPwd] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState<{ verificationId: string; isExistingUser: boolean } | null>(null)
+  const [sentId, setSentId] = useState<{ email?: string; phone?: string } | null>(null)
   const [signedIn, setSignedIn] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
+  const [oldPwd, setOldPwd] = useState('')
+  const [newPwd, setNewPwd] = useState('')
+  const [pwdMsg, setPwdMsg] = useState('')
+  // 首次设置 / 忘记密码：邮箱验证码 → 新密码 → SDK 自动用新密码登录
+  const [resetEmail, setResetEmail] = useState('')
+  const [resetCode, setResetCode] = useState('')
+  const [resetPwd, setResetPwd] = useState('')
+  const [resetChallenge, setResetChallenge] = useState<PasswordSetupChallenge | null>(null)
+  const [resetMsg, setResetMsg] = useState('')
+  // 整包覆盖前自动留的学习域备份：同步后发现学分 / 进度不见时可一键补回
+  const [learningBackup, setLearningBackup] = useState<LearningBackup | null>(() => readLearningBackup())
 
   useEffect(() => {
+    const e = recalledCloudEmail()
+    if (e) { setEmail(e); setResetEmail(e) }
     currentSession()
       .then((session) => {
         if (session) {
@@ -1588,18 +1672,37 @@ function SyncPanel() {
       })
   }, [])
 
+  const afterAuth = async (id: string) => {
+    rememberCloudEmail(id)
+    const result = await syncOnLogin()
+    setSignedIn(id)
+    window.dispatchEvent(new CustomEvent('auth-changed'))
+    setMsg(result === 'pulled' ? '登录成功，已从云端恢复数据' : '登录成功，本地数据已上传云端')
+    setSent(null)
+    setSentId(null)
+    setCode('')
+    setPwd('')
+  }
+
   const send = async () => {
     setErr('')
     setMsg('')
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
+    if (method === 'phoneOtp') {
+      if (!/^1[3-9]\d{9}$/.test(phone.replace(/\s|-/g, ''))) {
+        setErr('请输入正确的手机号')
+        return
+      }
+    } else if (!/^\S+@\S+\.\S+$/.test(email)) {
       setErr('请输入正确的邮箱')
       return
     }
     setBusy(true)
     try {
-      const data = await sendLoginCode(email)
+      const id = method === 'phoneOtp' ? { phone: phone.replace(/\s|-/g, '') } : { email }
+      const data = await sendLoginCode(id)
       setSent({ verificationId: data.verificationId, isExistingUser: data.isExistingUser })
-      setMsg('验证码已发送，请查收邮箱')
+      setSentId(id)
+      setMsg(method === 'phoneOtp' ? '验证码已发送到手机，请查收短信' : '验证码已发送，请查收邮箱')
     } catch (e: any) {
       setErr(e.message || '发送失败')
     } finally {
@@ -1608,20 +1711,90 @@ function SyncPanel() {
   }
 
   const verify = async () => {
-    if (!sent) return
+    if (!sent || !sentId) return
     setErr('')
     setBusy(true)
     try {
-      await verifyLoginCode(email, sent.verificationId, sent.isExistingUser, code)
-      rememberCloudEmail(email)
-      const result = await syncOnLogin()
-      setSignedIn(email)
-      window.dispatchEvent(new CustomEvent('auth-changed'))
-      setMsg(result === 'pulled' ? '登录成功，已从云端恢复数据' : '登录成功，本地数据已上传云端')
-      setSent(null)
-      setCode('')
+      await verifyLoginCode(sentId as { email: string } | { phone: string }, sent.verificationId, sent.isExistingUser, code)
+      await afterAuth(sentId.email ?? sentId.phone ?? '')
     } catch (e: any) {
       setErr(e.message || '登录失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const loginPwd = async () => {
+    setErr('')
+    setMsg('')
+    if (!/^\S+@\S+\.\S+$/.test(email)) { setErr('请输入正确的邮箱'); return }
+    if (!pwd) { setErr('请输入密码'); return }
+    setBusy(true)
+    try {
+      await signInWithPassword({ email, password: pwd })
+      await afterAuth(email)
+      markPasswordSet()
+    } catch (e: any) {
+      setErr(e.message || '登录失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 从未设过密码的账号：用邮箱验证码拿一次性重设凭证，验码后设新密码并自动登录 */
+  const sendResetCode = async () => {
+    setErr('')
+    setResetMsg('')
+    const to = (resetEmail || email).trim()
+    if (!/^\S+@\S+\.\S+$/.test(to)) { setErr('请输入正确的邮箱'); return }
+    setBusy(true)
+    try {
+      setResetChallenge(await startPasswordSetup(to))
+      setResetMsg('验证码已发送到邮箱，请查收（若没收到，检查垃圾邮件）')
+    } catch (e: any) {
+      setErr(e.message || '发送失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmReset = async () => {
+    if (!resetChallenge) return
+    setErr('')
+    setResetMsg('')
+    if (resetPwd.length < 6) { setResetMsg('新密码至少 6 位'); return }
+    if (!resetCode.trim()) { setResetMsg('请输入邮箱里的验证码'); return }
+    setBusy(true)
+    try {
+      const to = (resetEmail || email).trim()
+      await finishPasswordSetup(resetChallenge, resetCode.trim(), resetPwd)
+      markPasswordSet()
+      await afterAuth(to)
+      setResetChallenge(null)
+      setResetCode('')
+      setResetPwd('')
+      setMethod('emailPwd')
+      setMsg('密码已设置并已登录，下次在「邮箱密码」里输入邮箱 + 密码即可，不用再收验证码')
+    } catch (e: any) {
+      setResetMsg(e.message || '设置失败，请确认验证码正确')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const savePwd = async () => {
+    setPwdMsg('')
+    setErr('')
+    if (newPwd.length < 6) { setPwdMsg('新密码至少 6 位'); return }
+    setBusy(true)
+    try {
+      await changePassword(oldPwd, newPwd)
+      markPasswordSet()
+      setPwdMsg('密码已更新，下次可用邮箱 + 新密码登录')
+      setOldPwd('')
+      setNewPwd('')
+    } catch (e: any) {
+      setPwdMsg(e.message || '修改失败，请确认旧密码正确；若从未设过密码，请退出登录后用「首次设置 / 忘记密码」')
     } finally {
       setBusy(false)
     }
@@ -1636,28 +1809,40 @@ function SyncPanel() {
   }
 
   const isAuthError = (e: any) =>
-    /unauthor|401|auth|token|session|expired|登录|失效|forbidden|403/i.test(e?.message ?? '')
+    /unauthor|401|403|forbidden|auth|token|session|expired|jwt|invalid claim|permission denied|42501|row-level|登录|失效/i.test(
+      e?.message ?? '',
+    )
 
   const onAuthError = () => {
-    // 令牌真失效：清掉本机记住的邮箱，回落到验证码登录
+    // 令牌真失效：清掉本机记住的邮箱，但把邮箱预填进登录表单，避免重复输入。
+    // 已设过密码的账号直接落到「邮箱密码」tab，输密码即可；没设过密码的回到验证码。
+    const e = recalledCloudEmail()
+    if (e) { setEmail(e); setResetEmail(e) }
     forgetCloudEmail()
     setSignedIn(null)
+    setSent(null)
+    setSentId(null)
+    setCode('')
+    setMethod(hasPasswordSet() ? 'emailPwd' : 'emailOtp')
     setErr('登录状态已失效，请重新验证邮箱')
   }
 
   const syncNow = async () => {
     setBusy(true)
     setErr('')
-    try {
-      // 只上传本机到云端，绝不反向整包覆盖本地（避免丢掉刚做的改动）
-      await pushState(getState())
-      setMsg('已同步到云端')
-    } catch (e: any) {
-      if (isAuthError(e)) onAuthError()
-      else setErr(e.message || '同步失败')
-    } finally {
-      setBusy(false)
+    setMsg('')
+    // 单按钮智能同步：上传 / 下载 / 合并全自动，方向由 smartSync 依快照判断
+    const r = await smartSync()
+    setBusy(false)
+    if (r.kind === 'need-login') {
+      onAuthError()
+      return
     }
+    if (r.kind === 'error') {
+      setErr(r.note || '同步失败')
+      return
+    }
+    setMsg(r.note || (r.kind === 'latest' ? '已是最新' : '已同步 ✓'))
   }
 
   const restoreFromCloud = async () => {
@@ -1665,12 +1850,18 @@ function SyncPanel() {
     setBusy(true)
     setErr('')
     try {
+      const session = await currentSession()
+      if (!session) {
+        onAuthError()
+        return
+      }
       const remote = await pullState()
       if (!remote) {
         setMsg('云端还没有这份数据，本地即为最新')
         return
       }
       replaceState(remote)
+      await recordSnapshotAfterRestore()
       setMsg('已从云端恢复')
     } catch (e: any) {
       if (isAuthError(e)) onAuthError()
@@ -1680,34 +1871,104 @@ function SyncPanel() {
     }
   }
 
+  /** 同步后学分 / 进度不见了：把覆盖前的那份学习域备份按行补回（冲突保留当前，不重复计分） */
+  const restoreBackup = () => {
+    if (!window.confirm('把整包覆盖前的学习记录与学分补回当前数据（按行去重，不会重复计分）。确定继续？')) return
+    const r = restoreLearningBackup()
+    setErr('')
+    setMsg(r.rows > 0
+      ? `已补回 ${r.rows} 条学习记录，稍后会自动同步到云端（需保持登录）`
+      : '没有需要补回的记录：当前数据已包含备份内容')
+    if (r.rows > 0) clearLearningBackup()
+    setLearningBackup(null)
+  }
+
   return (
     <div className="card">
       <h2>☁️ 云同步</h2>
       {signedIn ? (
         <>
-          <p className="muted">已登录：{signedIn} · 数据改动后会自动同步（约 3 秒内）。点「立即同步」可立即上传本机到云端（无需再次验证邮箱）；如需把其他设备的改动拿回来，用「从云端恢复」。</p>
+          <p className="muted">已登录：{signedIn} · 数据改动后会自动同步（约 3 秒内，若其他设备刚更新过会跳过自动上传，点「同步数据」合并）。「同步数据」一个按钮自动完成上传 / 下载 / 合并；「从云端恢复」仅在需要丢弃本机、以云端为准时使用。</p>
           <div className="row" style={{ marginTop: 8 }}>
-            <button onClick={syncNow} disabled={busy}>{busy ? '同步中…' : '立即同步'}</button>
+            <button onClick={syncNow} disabled={busy}>{busy ? '同步中…' : '🔄 同步数据'}</button>
             <button className="ghost" onClick={restoreFromCloud} disabled={busy}>从云端恢复</button>
             <button className="ghost" onClick={logout}>退出登录</button>
           </div>
+          <details style={{ marginTop: 10 }}>
+            <summary className="muted" style={{ cursor: 'pointer' }}>修改登录密码（已设过密码；之后可用邮箱 + 密码直接登录）</summary>
+            <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+              <input type="password" value={oldPwd} onChange={(e) => { setOldPwd(e.target.value); setPwdMsg('') }} placeholder="旧密码" style={{ width: 200 }} autoComplete="current-password" />
+              <input type="password" value={newPwd} onChange={(e) => { setNewPwd(e.target.value); setPwdMsg('') }} placeholder="新密码（至少 6 位）" style={{ width: 200 }} autoComplete="new-password" />
+              <button className="ghost" onClick={savePwd} disabled={busy}>保存密码</button>
+            </div>
+            {pwdMsg && <p className="muted" style={{ marginTop: 6 }}>{pwdMsg}</p>}
+          </details>
         </>
       ) : (
         <>
-          <p className="muted">用家长邮箱登录后，数据会同步到云端，手机、平板、其他电脑都能用同一份数据。</p>
-          {!sent ? (
+          <p className="muted">用家长账号登录后，数据会同步到云端，手机、平板、其他电脑都能用同一份数据。支持邮箱验证码、邮箱 + 密码、手机短信三种方式。</p>
+          <p className="muted" style={{ marginTop: 6 }}>
+            不想每次收邮箱验证码？展开下方「首次设置 / 忘记密码」用一次验证码设好密码，以后在「邮箱密码」里输密码即可。
+            注意：<b>手机验证码是另一个独立账号</b>，云端按账号隔离，用它登录看不到邮箱账号里的数据；本应用暂不支持给已有邮箱账号绑定手机号。
+          </p>
+          <div className="seg-row">
+            {([['emailOtp', '邮箱验证码'], ['emailPwd', '邮箱密码'], ['phoneOtp', '手机验证码']] as const).map(([m, label]) => (
+              <button key={m} className={method === m ? 'seg on' : 'seg'} onClick={() => { setMethod(m); setSent(null); setSentId(null); setCode(''); setErr(''); setMsg('') }}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {method === 'emailPwd' ? (
+            <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+              <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 180 }} autoComplete="email" />
+              <input type="password" value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder="密码" style={{ width: 140 }} autoComplete="current-password" />
+              <button className="primary" onClick={loginPwd} disabled={busy}>登录</button>
+            </div>
+          ) : !sent ? (
             <div className="row" style={{ marginTop: 10 }}>
-              <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 200 }} />
+              {method === 'phoneOtp' ? (
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="手机号" inputMode="tel" style={{ flex: 1, minWidth: 200 }} autoComplete="tel" />
+              ) : (
+                <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 200 }} autoComplete="email" />
+              )}
               <button className="primary" onClick={send} disabled={busy}>获取验证码</button>
             </div>
           ) : (
             <div className="row" style={{ marginTop: 10 }}>
-              <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="6 位验证码" style={{ width: 160 }} />
+              <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="6 位验证码" inputMode="numeric" style={{ width: 160 }} autoComplete="one-time-code" />
               <button className="primary" onClick={verify} disabled={busy}>登录并同步</button>
-              <button className="ghost" onClick={() => { setSent(null); setCode(''); setMsg('') }}>重填邮箱</button>
+              <button className="ghost" onClick={() => { setSent(null); setSentId(null); setCode(''); setMsg('') }}>重填</button>
             </div>
           )}
+          <details style={{ marginTop: 12 }}>
+            <summary className="muted" style={{ cursor: 'pointer' }}>首次设置 / 忘记密码（只需一次邮箱验证码，之后免收验证码）</summary>
+            <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+              <input value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 180 }} autoComplete="email" />
+              <button className="ghost" onClick={sendResetCode} disabled={busy}>发送设置密码的验证码</button>
+            </div>
+            {resetChallenge && (
+              <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                <input value={resetCode} onChange={(e) => setResetCode(e.target.value)} placeholder="邮箱里的验证码" inputMode="numeric" style={{ width: 160 }} autoComplete="one-time-code" />
+                <input type="password" value={resetPwd} onChange={(e) => setResetPwd(e.target.value)} placeholder="新密码（至少 6 位）" style={{ width: 180 }} autoComplete="new-password" />
+                <button className="primary" onClick={confirmReset} disabled={busy}>设置密码并登录</button>
+              </div>
+            )}
+            {resetMsg && <p className="muted" style={{ marginTop: 6 }}>{resetMsg}</p>}
+          </details>
         </>
+      )}
+      {learningBackup && (
+        <div className="card" style={{ marginTop: 10 }}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            🛟 检测到 <b>{new Date(learningBackup.at).toLocaleString('zh-CN')}</b> 的覆盖前备份：
+            {Object.entries(learningBackup.counts).map(([k, n]) => `${KEY_LABEL[k as keyof AppState] ?? k} ${n} 条`).join('、')}。
+            如果刚才同步后学习记录或学分不见了，可以在这里补回。
+          </p>
+          <div className="row">
+            <button onClick={restoreBackup} disabled={busy}>恢复这份学习数据</button>
+            <button className="ghost" onClick={() => { clearLearningBackup(); setLearningBackup(null) }}>忽略并删除备份</button>
+          </div>
+        </div>
       )}
       {msg && <p className="muted" style={{ marginTop: 8 }}>{msg}</p>}
       {err && <p style={{ color: 'var(--red)', marginTop: 8 }}>{err}</p>}

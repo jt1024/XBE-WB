@@ -56,7 +56,7 @@ export default function WeeklyPage({ s, textbookId }: { s: AppState; textbookId?
                 : r.accuracy !== null && r.accuracy < 60
                   ? '听写正确率偏低，建议只考当天新词，先把熟词稳住。'
                   : r.noteCount === 0
-                    ? '学得不错，可以让孩子在「我的笔记」里写一句今天学会了什么。'
+                    ? '学得不错，可以让孩子在「笔记」里写一句今天学会了什么。'
                     : '节奏稳定，保持就好。'}
             </div>
           </div>

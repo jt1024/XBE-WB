@@ -1,48 +1,110 @@
 import { useSyncExternalStore, useState, useEffect } from 'react'
 import { getState, subscribe, save, uid, update, defaultState, setPersistHook, DEFAULT_PLAN, replaceState } from './store'
-import { schedulePush, sendLoginCode, verifyLoginCode, pullState, rememberCloudEmail } from './cloudSync'
+import { schedulePush, sendLoginCode, verifyLoginCode, pullState, smartSync, rememberCloudEmail } from './cloudSync'
 import { refreshCentralIseConfig } from './centralIse'
 import { initNotesSync } from './notes'
-import { AppState } from './types'
+import { AppState, Kid } from './types'
 import ParentApp from './parent/ParentApp'
 import KidApp from './kid/KidApp'
-import { onSpeakDiagnostic } from './kid/speech'
+import { onSpeakDiagnostic, flipSpeakMode, getSpeakMode } from './kid/speech'
 import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID } from './textbook'
 
 type View = { role: 'select' } | { role: 'parent' } | { role: 'kid'; kidId: string }
 
-// 家长已验证标记：sessionStorage 本会话有效；localStorage 可选记住 7 天
-const PARENT_SESSION_KEY = 'xb-parent-unlocked'
-const PARENT_TRUST_KEY = 'xb-parent-trusted-until'
+// 全设备只保留「最新解锁的那一个角色」——家长和所有孩子共用同一个标记。
+// 进入任一角色都会覆盖它 → 从家长切到孩子（或反过来）必须重输对应 PIN；
+// 不切换角色时刷新 / 重开浏览器都免输。存 PIN 指纹而非 PIN 本身：PIN 改了旧标记立刻失效。
+const ROLE_UNLOCK_KEY = 'xb-role-unlocked-latest'
+// 兼容 11-11 之前的旧标记：孩子单键 / 家长会话 / 家长 7 天信任 / 每孩子一个会话键
+const LEGACY_KID_UNLOCK_KEY = 'xb-kid-unlocked-latest'
+const LEGACY_PARENT_SESSION_KEY = 'xb-parent-unlocked'
+const LEGACY_PARENT_TRUST_KEY = 'xb-parent-trusted-until'
+const LEGACY_KID_SESSION_PREFIX = 'xb-kid-unlocked-'
 
-function parentUnlocked(): boolean {
+type UnlockedRole =
+  | { role: 'parent'; sig: string }
+  | { role: 'kid'; id: string; sig: string }
+  | { role: 'kid-legacy'; id: string }
+
+function pinSig(pin: string): string {
+  let h = 5381
+  for (let i = 0; i < pin.length; i++) h = ((h << 5) + h + pin.charCodeAt(i)) >>> 0
+  return String(h)
+}
+
+function readUnlocked(): UnlockedRole | null {
   try {
-    if (sessionStorage.getItem(PARENT_SESSION_KEY) === '1') return true
-    return Number(localStorage.getItem(PARENT_TRUST_KEY) || 0) > Date.now()
+    const raw = localStorage.getItem(ROLE_UNLOCK_KEY)
+    if (raw) {
+      const p = JSON.parse(raw)
+      if (p?.role === 'parent' || p?.role === 'kid') return p
+    }
+    // 旧「孩子单键」带 PIN 指纹，平滑过渡
+    const legacyKid = localStorage.getItem(LEGACY_KID_UNLOCK_KEY)
+    if (legacyKid) {
+      const p = JSON.parse(legacyKid)
+      if (p?.id) return { role: 'kid', id: p.id, sig: p.sig }
+    }
+    // 更旧的「每个孩子一个 sessionStorage 键」
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (key && key.startsWith(LEGACY_KID_SESSION_PREFIX)) {
+        return { role: 'kid-legacy', id: key.slice(LEGACY_KID_SESSION_PREFIX.length) }
+      }
+    }
+    // 旧家长标记不带 PIN 指纹，且不该在切到孩子后继续免密：不继承，输一次 PIN 即写入新键
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
-function rememberParent(days: number) {
+function rememberRole(u: UnlockedRole) {
   try {
-    sessionStorage.setItem(PARENT_SESSION_KEY, '1')
-    if (days > 0) localStorage.setItem(PARENT_TRUST_KEY, String(Date.now() + days * 86400000))
-    else localStorage.removeItem(PARENT_TRUST_KEY)
+    localStorage.setItem(ROLE_UNLOCK_KEY, JSON.stringify(u))
+    // 写入新标记后清掉全部旧标记，确保「只保留最新解锁的一个角色」
+    localStorage.removeItem(LEGACY_KID_UNLOCK_KEY)
+    localStorage.removeItem(LEGACY_PARENT_TRUST_KEY)
+    sessionStorage.removeItem(LEGACY_PARENT_SESSION_KEY)
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i)
+      if (key && key.startsWith(LEGACY_KID_SESSION_PREFIX)) sessionStorage.removeItem(key)
+    }
   } catch { /* 隐私模式等场景忽略 */ }
+}
+
+function parentUnlocked(parentPin: string): boolean {
+  const u = readUnlocked()
+  return u?.role === 'parent' && u.sig === pinSig(parentPin || '')
+}
+
+function rememberParent(parentPin: string) {
+  rememberRole({ role: 'parent', sig: pinSig(parentPin || '') })
+}
+
+function kidUnlocked(k: Kid): boolean {
+  const u = readUnlocked()
+  if (!u) return false
+  if (u.role === 'kid-legacy') return u.id === k.id
+  return u.role === 'kid' && u.id === k.id && u.sig === pinSig(k.pin || '')
+}
+
+function rememberKid(k: Kid) {
+  rememberRole({ role: 'kid', id: k.id, sig: pinSig(k.pin || '') })
 }
 
 function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState)
 }
 
-const AVATARS = ['🐱', '🐶', '🐰', '🦊', '🐼', '🐯', '🐸', '🦉']
+const AVATARS = ['🐱', '🐶', '🐰', '🦊', '🐼', '🐯', '🐸', '🦉', '🐨', '🐵', '🦁', '🐧', '🦄', '🐢', '🐬', '🐝']
 
 export default function App() {
   const s = useAppState()
   const [view, setView] = useState<View>({ role: 'select' })
   const [setup, setSetup] = useState(!s.parentPin)
   const [askPin, setAskPin] = useState(false)
+  const [kidPinAsk, setKidPinAsk] = useState<Kid | null>(null)
   const [speakDiag, setSpeakDiag] = useState('')
 
   useEffect(() => {
@@ -65,13 +127,31 @@ export default function App() {
   // 学习笔记走独立通道：不塞进 family_state 整包，登录后按行合并
   useEffect(() => initNotesSync(), [])
 
-  useEffect(() => onSpeakDiagnostic((msg) => {
-    setSpeakDiag(msg)
-    window.setTimeout(() => setSpeakDiag((cur) => (cur === msg ? '' : cur)), 7000)
-  }), [])
+  useEffect(() => onSpeakDiagnostic(setSpeakDiag), [])
+  useEffect(() => {
+    if (!speakDiag) return
+    const t = window.setTimeout(() => setSpeakDiag(''), 7000)
+    return () => window.clearTimeout(t)
+  }, [speakDiag])
 
+  // 自动探测万一误判，用户可在诊断条循环切换：自动 → 整句 → 逐词 → 自动
+  const speakMode = getSpeakMode()
   const diagBar = speakDiag
-    ? <div className="speech-diag">🔇 {speakDiag} · 词组/例句的朗读依赖浏览器语音，可换系统浏览器打开</div>
+    ? (
+      <div className="speech-diag">
+        <span>🔇 {speakDiag} · 请检查网络，或换系统浏览器（Chrome / Safari）打开</span>
+        <button
+          className="ghost speech-diag-btn"
+          onClick={() => {
+            const next = flipSpeakMode()
+            const tip = next === 'auto' ? '已恢复自动判断' : next === 'tts' ? '已改为整句朗读' : '已改为逐词朗读'
+            setSpeakDiag(tip + '，请再点一次「听原音」')
+          }}
+        >
+          {speakMode === 'auto' ? '改用整句朗读' : speakMode === 'tts' ? '改用逐词朗读' : '恢复自动判断'}
+        </button>
+      </div>
+    )
     : null
 
   if (setup) return <>{diagBar}<FirstRun onDone={() => setSetup(false)} /></>
@@ -84,9 +164,19 @@ export default function App() {
   }
 
   const doParent = () => {
-    // 本会话已验证过（或勾选了记住 7 天）则直接进入
-    if (parentUnlocked()) setView({ role: 'parent' })
-    else setAskPin(true)
+    // 最新解锁角色仍是家长才免输；期间切到过孩子就必须重输家长 PIN
+    if (parentUnlocked(s.parentPin)) {
+      rememberParent(s.parentPin)
+      setView({ role: 'parent' })
+    } else setAskPin(true)
+  }
+
+  const doKid = (k: Kid) => {
+    // 设了 PIN 的孩子：只有「全设备最新解锁的角色」是自己时才免密；换角色必须重输 PIN
+    if (!k.pin || kidUnlocked(k)) {
+      rememberKid(k)
+      setView({ role: 'kid', kidId: k.id })
+    } else setKidPinAsk(k)
   }
 
   return (
@@ -96,11 +186,25 @@ export default function App() {
         <PinModal
           title="请输入家长 PIN"
           onClose={() => setAskPin(false)}
-          onOk={(pin, rememberDays) => {
+          onOk={(pin) => {
             if (pin !== s.parentPin) return false
-            rememberParent(rememberDays)
+            rememberParent(s.parentPin)
             setAskPin(false)
             setView({ role: 'parent' })
+            return true
+          }}
+        />
+      )}
+      {kidPinAsk && (
+        <PinModal
+          title={`请输入 ${kidPinAsk.name} 的 PIN`}
+          onClose={() => setKidPinAsk(null)}
+          onOk={(pin) => {
+            if (pin !== kidPinAsk.pin) return false
+            rememberKid(kidPinAsk)
+            const kidId = kidPinAsk.id
+            setKidPinAsk(null)
+            setView({ role: 'kid', kidId })
             return true
           }}
         />
@@ -114,13 +218,13 @@ export default function App() {
         <div className="role-card" onClick={doParent}>
           <div className="big">👨‍👩‍👧</div>
           <h2>家长</h2>
-          <div className="muted">{parentUnlocked() ? '已解锁 · 点击进入' : '录入内容 · 配置计划 · 审批兑换'}</div>
+          <div className="muted">{parentUnlocked(s.parentPin) ? '已解锁 · 点击进入' : '录入内容 · 配置计划 · 审批兑换'}</div>
         </div>
         {s.kids.map((k) => (
-          <div key={k.id} className="role-card" onClick={() => setView({ role: 'kid', kidId: k.id })}>
+          <div key={k.id} className="role-card" onClick={() => doKid(k)}>
             <div className="big">{k.avatar}</div>
             <h2>{k.name}</h2>
-            <div className="muted">今天的学习任务在这里 →</div>
+            <div className="muted">{k.pin ? (kidUnlocked(k) ? '已解锁 · 点击进入' : '点击进入 · 需要你的 PIN') : '今天的学习任务在这里 →'}</div>
           </div>
         ))}
       </div>
@@ -134,21 +238,20 @@ export default function App() {
   )
 }
 
-/** 应用内 PIN 面板：替代原生 window.prompt，数字键盘、内联报错 */
+/** 应用内 PIN 面板：替代原生 window.prompt，数字键盘、内联报错；验证通过后只对当前角色免输 */
 function PinModal({
   title, onOk, onClose,
 }: {
   title: string
-  onOk: (pin: string, rememberDays: number) => boolean
+  onOk: (pin: string) => boolean
   onClose: () => void
 }) {
   const [val, setVal] = useState('')
-  const [remember, setRemember] = useState(false)
   const [err, setErr] = useState('')
 
   const submit = () => {
     if (!/^\d{4,6}$/.test(val)) { setErr('PIN 为 4-6 位数字'); return }
-    if (!onOk(val, remember ? 7 : 0)) setErr('PIN 不正确，再试一次')
+    if (!onOk(val)) setErr('PIN 不正确，再试一次')
   }
 
   return (
@@ -168,10 +271,9 @@ function PinModal({
           onKeyDown={(e) => { if (e.key === 'Enter') submit() }}
         />
         {err && <p style={{ color: 'var(--red)', margin: '8px 0 0' }}>{err}</p>}
-        <label className="pin-remember">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          在这台设备记住 7 天
-        </label>
+        <p className="muted" style={{ margin: '10px 0 0', fontSize: 12 }}>
+          只记住当前这个角色；切换到其他角色后需重新输入 PIN
+        </p>
         <div className="row" style={{ marginTop: 16 }}>
           <button className="primary" onClick={submit}>进入</button>
           <button className="ghost" onClick={onClose}>取消</button>
@@ -282,7 +384,7 @@ function RestorePanel({ onBack }: { onBack: () => void }) {
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) { setErr('请输入正确的邮箱地址'); return }
     setBusy(true)
     try {
-      const data = await sendLoginCode(email.trim())
+      const data = await sendLoginCode({ email: email.trim() })
       setSent(data as { verificationId: string; isExistingUser: boolean })
       setMsg('验证码已发送到邮箱，请查收（没收到的话看看垃圾邮件）')
     } catch (e: any) {
@@ -298,7 +400,7 @@ function RestorePanel({ onBack }: { onBack: () => void }) {
     if (!/^\d{4,8}$/.test(code.trim())) { setErr('请输入邮箱收到的验证码'); return }
     setBusy(true)
     try {
-      await verifyLoginCode(email.trim(), sent.verificationId, sent.isExistingUser, code.trim())
+      await verifyLoginCode({ email: email.trim() }, sent.verificationId, sent.isExistingUser, code.trim())
       rememberCloudEmail(email.trim())
       window.dispatchEvent(new CustomEvent('auth-changed'))
       const remote = await pullState()
@@ -306,7 +408,15 @@ function RestorePanel({ onBack }: { onBack: () => void }) {
         setMsg('登录成功，但这个邮箱的云端还没有备份数据。可以先在下方返回完成初始化——之后数据会自动同步到这个邮箱。')
         return
       }
-      replaceState(remote) // parentPin 恢复后自动进入应用；此后改动自动同步
+      // 11-11 事故修复：登录后不再无条件 replaceState(remote)（会抹掉本机学习记录与学分），
+      // 改走 smartSync 的三方比对 + 学习域行级并集。
+      const r = await smartSync()
+      if (r.kind === 'need-login') throw new Error('登录状态已失效，请重新登录')
+      if (r.kind === 'error') throw new Error(r.note ?? '同步失败')
+      // 确保订阅者重渲染：某些分支（如本机为准、已是最新）smartSync 不会调用 replaceState，
+      // 但这里需要立刻读到刚恢复的 parentPin 才能进入应用。
+      replaceState(getState())
+      setMsg(r.note || '登录成功，已合并云端与本机数据')
     } catch (e: any) {
       setErr(e?.message ?? '验证码校验失败，请重试')
     } finally {
