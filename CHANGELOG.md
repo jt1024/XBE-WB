@@ -25,6 +25,18 @@
 - 回归中暴露并修复：B2 审批逻辑漏置 `status='approved'`（余额复核通过却不置状态，导致待审批态）；`test-all.mjs` 误从 `node:path` 导入 `fileURLToPath`（属 `node:url`）
 - 本地浏览器套件回归 27/27 全绿（含主流程 `smoke.mjs` 兑换审批）；`tsc -b` 与 `npm run build` 通过
 
+## 2026-11-11 23:55 · 第十二次发布（release-20261111-2355）
+
+- **A 删除墓碑（第 ④ 层根除）**：`AppState.tombstones` 业务键集合，删除词条 / 清空单元 / 删商品 / 删孩子自动登记；
+  合并时取双方并集并按墓碑过滤内容行——旧设备回传「删除前整包」不再复活已删内容（此前唯一不可逆生产风险）；
+  重新导入 / 重加同一词条自动摘除墓碑，整册覆盖与家长重加不受阻；新增 `smoke-tombstone.mjs` 18 项回归
+- **B 下掉手机验证码独立登录入口**：手机验证码是与邮箱互相隔离的独立账号（看不到邮箱账号数据），入口已移除，
+  登录仅保留「邮箱验证码 / 邮箱密码」两种；`smoke-account` / `smoke-sync` 断言同步更新
+- **C 线上改用 dist 静态托管**：发布链改为本地 `npm run build`（git 可用 → `__COMMIT__` 正确注入）→ 托管 dist 静态产物，
+  根治线上 `window.__BUILD__.commit` 显示 `unknown`、`check-online` 无法确定性校验的问题
+- `test-all.mjs` 将 `list-models.mjs` 移入 EXCLUDE（需真实云登录会话才有 `/.cloud/llm/models` 响应，与 check-online 同类）
+- 本地回归 31/31 全绿（新增 smoke-tombstone；smoke-syncmerge 补 tombstones 字段写回条件后 13 项全过）；`tsc -b` 通过
+
 ## 待发布（本次未上线）
 
 （无）

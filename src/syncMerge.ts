@@ -351,9 +351,13 @@ export function mergeStates(
   base: MergeBase | Record<string, string> | null,
 ): MergeResult {
   const b = normalizeBase(base)
+  // 删除墓碑：取双方并集，过滤掉任何已被删除的内容行，永不复活（根除旧设备整包回传复活）
+  const tomb = new Set<string>([...(local.tombstones ?? []), ...(remote.tombstones ?? [])])
   const remoteHashes = hashState(remote)
   const localHashes = hashState(local)
   const merged: AppState = { ...local }
+  // 仅在确有墓碑 / 任一侧已启用该字段时写回，避免给旧数据凭空加字段破坏整包等值比较
+  if (tomb.size > 0 || local.tombstones || remote.tombstones) merged.tombstones = [...tomb]
   const mergedKeys: string[] = []
   let learningAdded = 0
   let contentAdded = 0
@@ -385,6 +389,14 @@ export function mergeStates(
     if ((CONTENT_ROW_ARRAY_KEYS as readonly string[]).includes(k as string)) {
       const rowBase = b?.rows?.[k as string]
       const d = mergeContentRows(k as string, lv, rv, rowBase, local, remote)
+      // 墓碑过滤：任何被删除的业务键，无论哪一侧仍持有该行，都不进合并结果
+      if (tomb.size) {
+        const kept = d.rows.filter((r) => !tomb.has(contentRowKey(k as string, r, merged)))
+        if (kept.length !== d.rows.length) {
+          contentRemoved += d.rows.length - kept.length
+          d.rows = kept
+        }
+      }
       if (k === 'units') finalUnits = d.rows
       merged[k] = d.rows as never
       contentAdded += d.added

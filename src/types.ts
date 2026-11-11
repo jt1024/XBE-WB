@@ -239,5 +239,11 @@ export interface AppState {
   sprints: UnitSprint[]
   /** 单元挑战已发学分的单元键 `kidId|textbookId|unitName`；可选字段，旧数据 / 云端缺字段按空数组处理 */
   sprintRewards?: string[]
+  /**
+   * 删除墓碑：被删除内容行的业务主键集合（如 `items|雅思1 · Unit 1|apple|official`）。
+   * 跨设备同步、取双方并集、永不复活——根除「旧设备回传删除前整包把已删词条复活」的数据丢失。
+   * 重新导入同一条目会自动从墓碑摘除（un-tombstone），所以整册覆盖 / 家长重加不受阻。
+   */
+  tombstones?: string[]
   settings: Settings
 }

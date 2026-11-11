@@ -42,10 +42,11 @@ try {
   const cloudCard = page.locator('.card', { hasText: '☁️ 云同步' })
   await cloudCard.waitFor()
 
-  // 3. 未登录：默认显示「邮箱验证码」流程（另两种方式可切换），不应有「同步数据」
+  // 3. 未登录：默认显示「邮箱验证码」流程（可切「邮箱密码」），不应有「同步数据」；
+  //    手机验证码是独立账号（看不到邮箱账号数据），入口已于 11-11 拍板下掉
   const segs = cloudCard.locator('.seg-row .seg')
-  if (await segs.count() !== 3) fail(`未登录登录方式 seg 应为 3 个，实际 ${await segs.count()}`)
-  else log('未登录：出现三种登录方式（邮箱验证码 / 邮箱密码 / 手机验证码）')
+  if (await segs.count() !== 2) fail(`未登录登录方式 seg 应为 2 个，实际 ${await segs.count()}`)
+  else log('未登录：出现两种登录方式（邮箱验证码 / 邮箱密码），手机验证码入口已下掉')
   const codeBtn = cloudCard.getByRole('button', { name: '获取验证码' })
   if (await codeBtn.count() === 0) fail('未登录时未出现「获取验证码」')
   else log('未登录：显示验证码登录流程（基线正确）')

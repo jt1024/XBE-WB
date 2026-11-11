@@ -66,7 +66,7 @@ try {
   ok(await page.getByRole('button', { name: /同步数据/ }).count() === 0, '未登录云账号：家长端顶栏无「同步数据」按钮')
   await page.getByRole('button', { name: '家庭设置' }).click()
   const segs = page.locator('.seg-row .seg')
-  ok(await segs.count() === 3, '云同步登录面板出现三种方式（邮箱验证码 / 邮箱密码 / 手机验证码）')
+  ok(await segs.count() === 2, '云同步登录面板出现两种方式（邮箱验证码 / 邮箱密码）；手机验证码独立入口已下掉')
   await page.locator('.seg', { hasText: '邮箱密码' }).click()
   ok(await page.locator('input[placeholder="密码"]').count() === 1, '切「邮箱密码」出现密码输入框')
   ok(await page.getByRole('button', { name: '获取验证码' }).count() === 0, '密码方式下不再显示验证码按钮')

@@ -1,7 +1,7 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
 import { AppState, ItemType, Kid, Tier } from '../types'
-import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup } from '../store'
+import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems } from '../store'
 import type { LearningBackup } from '../store'
 import { KEY_LABEL } from '../syncMerge'
 import { parseCsv, SAMPLE_CSV } from '../csv'
@@ -313,6 +313,8 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
           createdAt: Date.now(),
         })
       }
+      // 重新入库：若该词曾被删除（在墓碑里），从墓碑摘除，避免被合并过滤挡住
+      unTombstoneItems(d, usable.map((row) => ({ unitId, en: row.en.trim(), source: addSource })))
     })
     setMsg(`已入库 ${usable.length} 条到「${unit.name}」（${addSource === 'parent' ? '家长补充，整册覆盖会保留' : '官方内容'}）`)
     setDrafts([])
@@ -334,6 +336,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
         createdAt: Date.now(), status: 'confirmed', source: addSource,
         ...(addSource === 'parent' && manual.note.trim() ? { parentNote: manual.note.trim() } : {}),
       })
+      unTombstoneItems(d, [{ unitId, en, source: addSource }])
     })
     setMsg(`已添加「${en}」（${addSource === 'parent' ? '家长补充' : '官方内容'}）`)
     setManual({ en: '', zh: '', type: 'word', note: '' })
@@ -386,6 +389,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
     let deduped = 0
     let removed = 0
     update((d) => {
+      const created: any[] = []
       if (csvReplace) {
         // 按教材范围清理：保留其它教材、自定义单元，以及 source=parent 的家长补充词条
         const unitIds = new Set(d.units.filter((u) => scopeIds.has(unitTextbookId(u) ?? '')).map((u) => u.id))
@@ -427,14 +431,18 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
             deduped++
           }
         } else {
-          d.items.push({
+          const newItem = {
             id: uid(), unitId: id, type: r.type, en: r.en, zh: r.zh,
             ipa: r.ipa, example: r.example, exampleZh: r.exampleZh,
-            createdAt: Date.now(), status: 'confirmed', source: 'official',
-          })
+            createdAt: Date.now(), status: 'confirmed' as const, source: 'official' as const,
+          }
+          d.items.push(newItem)
+          created.push(newItem)
           added++
         }
       }
+      // 整册覆盖 / 重新导入：被清理的官方词条随本次导入重新进入，从墓碑摘除，否则会被合并过滤挡回
+      unTombstoneItems(d, created.map((it) => ({ unitId: it.unitId, en: it.en, source: it.source })))
     })
     setCsvMsg(`导入完成：${csvReplace ? `覆盖清理 ${removed} 条 · ` : ''}新增 ${added} · 更新 ${updated}${deduped ? ` · 清理重复 ${deduped}` : ''}。${errors.length ? '问题行：' + errors.join('；') : ''}`)
     setCsvText('')
@@ -446,11 +454,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
     const n = unitItems.length
     if (n === 0) { setCsvMsg('这个单元没有词条。'); return }
     if (!window.confirm(`确定清空「${unit.name}」的 ${n} 条词条？包含家长补充内容，学习进度也会一并删除，不可撤销。建议先在「家庭设置」导出备份。（只想重导教材请用「整册覆盖」，它会自动保留家长补充。）`)) return
-    const ids = new Set(unitItems.map((i) => i.id))
-    update((d) => {
-      d.items = d.items.filter((i) => !ids.has(i.id))
-      d.progress = d.progress.filter((p) => !ids.has(p.itemId))
-    })
+    update((d) => deleteItems(d, unitItems.map((i) => i.id)))
     setCsvMsg(`已清空「${unit.name}」的 ${n} 条词条。`)
   }
 
@@ -633,7 +637,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
                 <td>
                   <button
                     className="ghost warn"
-                    onClick={() => { if (window.confirm(`删除「${it.en}」？`)) update((d) => { d.items = d.items.filter((x) => x.id !== it.id) }) }}
+                    onClick={() => { if (window.confirm(`删除「${it.en}」？`)) update((d) => deleteItems(d, [it.id])) }}
                   >
                     删除
                   </button>
@@ -1011,7 +1015,7 @@ function ShopTab({ s }: { s: AppState }) {
                 <td>
                   <button
                     className="ghost warn"
-                    onClick={() => { if (window.confirm(`删除「${p.name}」？`)) update((d) => { d.products = d.products.filter((x) => x.id !== p.id) }) }}
+                    onClick={() => { if (window.confirm(`删除「${p.name}」？`)) update((d) => deleteProduct(d, p.id)) }}
                   >
                     删除
                   </button>
@@ -1533,7 +1537,7 @@ function FamilyTab({ s }: { s: AppState }) {
                     </button>
                     <button
                       className="ghost warn"
-                      onClick={() => { if (window.confirm(`删除孩子「${k.name}」？`)) update((d) => { d.kids = d.kids.filter((x) => x.id !== k.id); d.plans = d.plans.filter((p) => p.kidId !== k.id) }) }}
+                      onClick={() => { if (window.confirm(`删除孩子「${k.name}」？`)) update((d) => deleteKid(d, k.id)) }}
                     >
                       删除
                     </button>
@@ -1642,13 +1646,12 @@ function FamilyTab({ s }: { s: AppState }) {
 }
 
 function SyncPanel() {
-  const [method, setMethod] = useState<'emailOtp' | 'emailPwd' | 'phoneOtp'>('emailOtp')
+  const [method, setMethod] = useState<'emailOtp' | 'emailPwd'>('emailOtp')
   const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
   const [pwd, setPwd] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState<{ verificationId: string; isExistingUser: boolean } | null>(null)
-  const [sentId, setSentId] = useState<{ email?: string; phone?: string } | null>(null)
+  const [sentId, setSentId] = useState<{ email?: string } | null>(null)
   const [signedIn, setSignedIn] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
@@ -1702,22 +1705,17 @@ function SyncPanel() {
   const send = async () => {
     setErr('')
     setMsg('')
-    if (method === 'phoneOtp') {
-      if (!/^1[3-9]\d{9}$/.test(phone.replace(/\s|-/g, ''))) {
-        setErr('请输入正确的手机号')
-        return
-      }
-    } else if (!/^\S+@\S+\.\S+$/.test(email)) {
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
       setErr('请输入正确的邮箱')
       return
     }
     setBusy(true)
     try {
-      const id = method === 'phoneOtp' ? { phone: phone.replace(/\s|-/g, '') } : { email }
+      const id = { email }
       const data = await sendLoginCode(id)
       setSent({ verificationId: data.verificationId, isExistingUser: data.isExistingUser })
       setSentId(id)
-      setMsg(method === 'phoneOtp' ? '验证码已发送到手机，请查收短信' : '验证码已发送，请查收邮箱')
+      setMsg('验证码已发送，请查收邮箱')
     } catch (e: any) {
       setErr(e.message || '发送失败')
     } finally {
@@ -1731,7 +1729,7 @@ function SyncPanel() {
     setBusy(true)
     try {
       await verifyLoginCode(sentId as { email: string } | { phone: string }, sent.verificationId, sent.isExistingUser, code)
-      await afterAuth(sentId.email ?? sentId.phone ?? '')
+      await afterAuth(sentId.email ?? '')
     } catch (e: any) {
       setErr(e.message || '登录失败')
     } finally {
@@ -1921,13 +1919,12 @@ function SyncPanel() {
         </>
       ) : (
         <>
-          <p className="muted">用家长账号登录后，数据会同步到云端，手机、平板、其他电脑都能用同一份数据。支持邮箱验证码、邮箱 + 密码、手机短信三种方式。</p>
+          <p className="muted">用家长账号登录后，数据会同步到云端，手机、平板、其他电脑都能用同一份数据。支持邮箱验证码、邮箱 + 密码两种方式。</p>
           <p className="muted" style={{ marginTop: 6 }}>
             不想每次收邮箱验证码？展开下方「首次设置 / 忘记密码」用一次验证码设好密码，以后在「邮箱密码」里输密码即可。
-            注意：<b>手机验证码是另一个独立账号</b>，云端按账号隔离，用它登录看不到邮箱账号里的数据；本应用暂不支持给已有邮箱账号绑定手机号。
           </p>
           <div className="seg-row">
-            {([['emailOtp', '邮箱验证码'], ['emailPwd', '邮箱密码'], ['phoneOtp', '手机验证码']] as const).map(([m, label]) => (
+            {([['emailOtp', '邮箱验证码'], ['emailPwd', '邮箱密码']] as const).map(([m, label]) => (
               <button key={m} className={method === m ? 'seg on' : 'seg'} onClick={() => { setMethod(m); setSent(null); setSentId(null); setCode(''); setErr(''); setMsg('') }}>
                 {label}
               </button>
@@ -1941,11 +1938,7 @@ function SyncPanel() {
             </div>
           ) : !sent ? (
             <div className="row" style={{ marginTop: 10 }}>
-              {method === 'phoneOtp' ? (
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="手机号" inputMode="tel" style={{ flex: 1, minWidth: 200 }} autoComplete="tel" />
-              ) : (
-                <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 200 }} autoComplete="email" />
-              )}
+              <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="家长邮箱" style={{ flex: 1, minWidth: 200 }} autoComplete="email" />
               <button className="primary" onClick={send} disabled={busy}>获取验证码</button>
             </div>
           ) : (

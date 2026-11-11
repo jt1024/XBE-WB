@@ -1,6 +1,6 @@
 import { AppState, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
 import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId } from './textbook'
-import { LEARNING_KEYS, mergeLearningValue } from './syncMerge'
+import { LEARNING_KEYS, mergeLearningValue, contentRowKey } from './syncMerge'
 
 const KEY = 'english-home-v1'
 export const DEFAULT_PLAN: Omit<Plan, 'kidId'> = {
@@ -52,6 +52,7 @@ export function defaultState(): AppState {
     follows: [],
     sprints: [],
     sprintRewards: [],
+    tombstones: [],
     settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
   }
 }
@@ -259,6 +260,62 @@ export function restoreLearningBackup(): { keys: number; rows: number } {
     }
   })
   return { keys, rows }
+}
+
+/* ======== 删除墓碑（第 ④ 层，根除已删内容被旧设备整包复活） ========
+ * 一台从没同步过的旧设备、或线上旧客户端，把「删除前整包」回传时，该行在基线里
+ * 已不存在，旧合并逻辑会把它判成「新增」而复活。墓碑是独立于内容数组的「删除记忆」：
+ * 业务主键集合，跨设备取并集、永不复活。重新导入同一条目会自动从墓碑摘除，
+ * 所以整册覆盖 / 家长重加不受影响。
+ * ================================================================ */
+
+export function addTombstones(s: AppState, keys: string[]): void {
+  const cur = new Set(s.tombstones ?? [])
+  for (const k of keys) cur.add(k)
+  s.tombstones = [...cur]
+}
+
+export function removeTombstones(s: AppState, keys: string[]): void {
+  if (!s.tombstones?.length) return
+  const rm = new Set(keys)
+  s.tombstones = s.tombstones.filter((k) => !rm.has(k))
+}
+
+/** 由内容行 id 反查其墓碑业务键（items 需单元在 s.units 中可解析名字） */
+export function itemTombstoneKeys(s: AppState, ids: string[]): string[] {
+  const set = new Set(ids)
+  return s.items.filter((i) => set.has(i.id)).map((i) => contentRowKey('items', i, s))
+}
+
+/** 删除词条：同时清学习进度并登记墓碑 */
+export function deleteItems(s: AppState, ids: string[]): void {
+  const keys = itemTombstoneKeys(s, ids)
+  s.items = s.items.filter((i) => !ids.includes(i.id))
+  s.progress = s.progress.filter((p) => !ids.includes(p.itemId))
+  addTombstones(s, keys)
+}
+
+/** 删除商品并登记墓碑 */
+export function deleteProduct(s: AppState, id: string): void {
+  const p = s.products.find((x) => x.id === id)
+  if (p) addTombstones(s, [contentRowKey('products', p, s)])
+  s.products = s.products.filter((x) => x.id !== id)
+}
+
+/** 删除孩子：同时清其计划并登记孩子 + 计划的墓碑 */
+export function deleteKid(s: AppState, id: string): void {
+  const k = s.kids.find((x) => x.id === id)
+  if (k) addTombstones(s, [contentRowKey('kids', k, s), `plans|${id}`])
+  s.kids = s.kids.filter((x) => x.id !== id)
+  s.plans = s.plans.filter((p) => p.kidId !== id)
+}
+
+/** 重新导入 / 重加某词条时，从墓碑摘除其键，避免被墓碑过滤挡住 */
+export function unTombstoneItems(s: AppState, specs: Array<{ unitId: string; en: string; source?: 'official' | 'parent' }>): void {
+  const keys = specs.map((sp) =>
+    contentRowKey('items', { unitId: sp.unitId, en: sp.en, source: sp.source ?? 'official' } as any, s),
+  )
+  removeTombstones(s, keys)
 }
 
 export function replaceState(next: AppState) {

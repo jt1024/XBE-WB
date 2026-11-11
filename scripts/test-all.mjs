@@ -10,8 +10,9 @@ const dir = join(fileURLToPath(import.meta.url), '..')
 const root = join(dir, '..')
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
 
-// 需要生产域名、不应纳入本地汇总的自检
-const EXCLUDE = new Set(['check-online.mjs', 'check-online-backup.mjs', 'test-all.mjs', '.tmp-portfix.mjs'])
+// 需要生产域名 / 真实云登录会话，不应纳入本地汇总的自检：
+// check-online* 比对线上构建；list-models 需已登录云账号才有 /.cloud/llm/models 响应
+const EXCLUDE = new Set(['check-online.mjs', 'check-online-backup.mjs', 'list-models.mjs', 'test-all.mjs', '.tmp-portfix.mjs'])
 
 const tests = readdirSync(dir)
   .filter((f) => f.endsWith('.mjs'))
