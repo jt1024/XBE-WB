@@ -291,7 +291,14 @@ export function taskLabel(key: TaskKey, plan: Plan): string {
   return `听写 ${plan.dictationWords} 个`
 }
 
-/** 按当前计划生成任务；已有记录只补不删，避免调整计划后历史记录错乱 */
+/**
+ * 按当前计划生成 / 修正当天任务。
+ * 关键约束：一旦孩子已**开始或完成**当天的某个任务，就不再变动该 DailyLog 的任务结构，
+ * 否则家长中途改计划会把「已完成」的当天打回未完成，追溯打断连续打卡（见 P1 B5）。
+ *   · 不存在 → 按当前 plan 新建；
+ *   · 已存在但未开始（无任何 task done）→ 完全按当前 plan 重建（补缺失 + 删已不安排的类型）；
+ *   · 已存在且已开始/已完成 → 保持原结构不变。
+ */
 export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
   const plan = planOf(s, kid.id)
   const wanted: TaskKey[] = []
@@ -307,12 +314,12 @@ export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
     s.logs.push(log)
     return log
   }
-  for (const key of wanted) {
-    if (!log.tasks.some((t) => t.key === key)) {
-      log.tasks.push({ key, label: taskLabel(key, plan), done: false })
-      log.allDone = false
-    }
-  }
+  // 当天已开始（有任务被标记为完成）：不再追溯改动，保护已完成的今日打卡与连续打卡
+  if (log.tasks.some((t) => t.done)) return log
+  // 当天尚未开始：按最新计划重建，避免「已删任务仍要求做」或结构落后
+  const prev = new Map(log.tasks.map((t) => [t.key, t]))
+  log.tasks = wanted.map((key) => prev.get(key) ?? { key, label: taskLabel(key, plan), done: false })
+  log.allDone = false
   return log
 }
 
@@ -320,7 +327,11 @@ export function balanceOf(s: AppState, kidId: string): { total: number; saved: n
   const entries = s.ledger.filter((e) => e.kidId === kidId)
   const total = entries.reduce((a, e) => a + e.delta, 0)
   const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
-  return { total, saved, spendable: total - saved }
+  // 待审批的兑换占用可用额，避免重复兑换 / 用储蓄罐里的分去兑换（储蓄罐穿透）
+  const pending = s.redemptions
+    .filter((r) => r.kidId === kidId && r.status === 'pending')
+    .reduce((a, r) => a + r.cost, 0)
+  return { total, saved, spendable: Math.max(0, total - saved - pending) }
 }
 
 export function addCredits(s: AppState, kidId: string, delta: number, reason: string, saved = false) {
@@ -485,7 +496,8 @@ export function pickDictationItems(s: AppState, kidId: string, n: number): Item[
 export function normalizeAnswer(s: string): string {
   return s
     .toLowerCase()
-    .replace(/[.,!?;:'"’“”\-–—]/g, '')
+    .replace(/[\-–—]/g, ' ') // 连字符/破折号当作空格，让 ice-cream 与 ice cream 等价
+    .replace(/[.,!?;:'"’“”]/g, '') // 其余标点忽略
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -633,7 +645,9 @@ export function recordSprintExposure(s: AppState, kidId: string, itemId: string,
   const wasDue = p.dueAt != null && p.dueAt <= endOfToday()
   const prevDue = p.dueAt
   applySchedule(p, kind)
-  if (!wasDue && prevDue != null) p.dueAt = prevDue
+  // 非到期词在「认识/再看看」时保持原 dueAt，避免复习雪崩；
+  // 但「答错」是明确不会的弱项，必须提前到近期复习，不恢复 dueAt。
+  if (!wasDue && prevDue != null && kind !== 'wrong') p.dueAt = prevDue
 }
 
 export function upsertSprint(s: AppState, sp: UnitSprint) {

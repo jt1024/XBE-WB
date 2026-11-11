@@ -168,6 +168,7 @@ export interface Redemption {
   ts: number
   status: 'pending' | 'approved' | 'rejected'
   decidedAt?: number
+  note?: string
 }
 
 /* ---------------- 学习笔记（P1，独立于 AppState 整包） ---------------- */

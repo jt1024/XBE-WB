@@ -1,3 +1,4 @@
+import { BASE } from './_config.mjs'
 import { chromePath } from './browser.mjs'
 /**
  * 讯飞评测协议契约测试：不连服务器，只按官方文档逐条断言帧结构。
@@ -10,7 +11,7 @@ const browser = await chromium.launch({
   headless: true,
 })
 const page = await browser.newPage()
-await page.goto('http://localhost:5173', { waitUntil: 'networkidle' })
+await page.goto(BASE, { waitUntil: 'networkidle' })
 await page.waitForFunction(() => window.__ise?.buildSsbFrame, null, { timeout: 15000 })
 
 const out = await page.evaluate(() => {

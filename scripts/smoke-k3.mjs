@@ -14,7 +14,7 @@ import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 
-const BASE = process.env.BASE_URL || 'http://localhost:4173'
+import { BASE } from './_config.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const k3Path = path.join(root, 'docs/textbooks/home-gz-k3a-en.csv')
 const csvK3 = fs.readFileSync(k3Path, 'utf8').replace(/^\uFEFF/, '').trimEnd()

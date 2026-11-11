@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core'
 import { enterParent, enterKid } from './enter-parent.mjs'
 
 
-const BASE = process.env.BASE_URL || 'http://localhost:4173'
+import { BASE } from './_config.mjs'
 const CHROME = chromePath()
 
 const log = (m) => console.log('· ' + m)

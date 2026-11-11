@@ -1,11 +1,17 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { ErrorBoundary } from './ErrorBoundary'
 import './ui.css'
+
+// 暴露构建清单，供线上校验脚本读取已部署的 commit / 构建时间
+;(window as any).__BUILD__ = { commit: __COMMIT__, time: __BUILD_TIME__ }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 )
 

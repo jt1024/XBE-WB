@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
+import { BASE } from './_config.mjs'
 const CHROME = chromePath()
 // 夹具放在系统临时目录，会被系统清理；缺失时自动从公开词典重拉一份，
 // 否则整套回归会以一个与代码无关的 ENOENT 挂掉（11-09 曾发生）。

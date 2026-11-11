@@ -133,7 +133,7 @@ docs/             需求文档与截图
 
 ### 发布前固定动作：先存 GitHub（11-11 17:01 用户拍板）
 
-用户只说一句「发布」，之后按固定顺序执行：① `git add -A` + commit 存档本机改动；② 打该次发布标签（`release-YYYYMMDD-HHMM`）并 `git push origin main --tags`；③ `npm run build` 通过后再托管发布；④ 浏览器带会话抓线上特征串校验（直连 curl 会 403）。标签让任意一次发布可对照、可回滚。
+用户只说一句「发布」，之后按固定顺序执行：① `git add -A` + commit 存档本机改动；② 打该次发布标签（`release-YYYYMMDD-HHMM`）并 `git push origin main --tags`；③ 在 `CHANGELOG.md` 顶部追加本次发布要点（commit / 时间 / 改动摘要）；④ `npm run build` 通过后再托管发布；⑤ 浏览器带会话抓线上特征串校验（读取已部署 `window.__BUILD__.commit` 比对本地 HEAD，直连 curl 会 403）。标签让任意一次发布可对照、可回滚。
 
 **边界**：用户规则是 git 操作必须明确指令。本条把「发布前存档」预授权为固定动作；**17:08 用户已给出首次补交的明确指令并完成**（commit `b1adac9` + tag `release-20261111-1641` 已推送远端）。发布与提交是两个独立动作；只发布不想存档时说「只发布」。
 

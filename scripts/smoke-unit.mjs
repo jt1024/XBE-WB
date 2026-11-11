@@ -1,0 +1,115 @@
+// 纯函数单测：覆盖阶段2 四个 P1 bug 的修复点（归一化连字符 / 兑换可用额预留待审批 / 答错提前复习）。
+// 用 esbuild 把 src/store.ts 打包成 node 可加载的 ESM 后运行，不依赖浏览器。
+import { build } from 'esbuild'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+
+const dir = join(fileURLToPath(import.meta.url), '..')
+const root = join(dir, '..')
+const bundle = join(dir, '.tmp-store-bundle.mjs')
+
+try {
+  await build({
+    entryPoints: [join(root, 'src', 'store.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: bundle,
+    logLevel: 'error',
+  })
+} catch (e) {
+  console.error('esbuild 打包 store.ts 失败:', e?.message ?? e)
+  process.exit(1)
+}
+
+const store = await import(pathToFileURL(bundle).href)
+const { normalizeAnswer, balanceOf, recordSprintExposure, ensureLog } = store
+
+const KID = 'k1'
+const mkProg = (itemId, dueAt, extra = {}) => ({
+  kidId: KID, itemId, seen: 1, known: 0, wrong: 0, weak: false,
+  lastAt: Date.now(), ease: 2.5, reps: 0, interval: 1, dueAt, ...extra,
+})
+
+let failed = 0
+const check = (name, cond) => {
+  console.log(`${cond ? '✅' : '❌'} ${name}`)
+  if (!cond) failed++
+}
+const day = 86400000
+
+// ---- B3：听写归一化保留连字符（ice-cream 与 ice cream 等价）----
+check('B3 ice-cream === ice cream', normalizeAnswer('ice-cream') === normalizeAnswer('ice cream'))
+check('B3 大小写/标点容错', normalizeAnswer('Ice-Cream!') === 'ice cream')
+check('B3 撇号仍忽略', normalizeAnswer("don't") === 'dont')
+check('B3 多余空格折叠', normalizeAnswer('  multiple   spaces ') === 'multiple spaces')
+
+// ---- B2：balanceOf 预留待审批兑换，且不出现负可用额 ----
+const baseState = () => ({
+  ledger: [
+    { id: 'a', kidId: KID, ts: 1, delta: 10, reason: 'x' },
+    { id: 'b', kidId: KID, ts: 2, delta: 3, reason: 'y', saved: true },
+  ],
+  redemptions: [],
+  progress: [],
+})
+let s = baseState()
+check('B2 无待审批：total=13, saved=3, spendable=10', (() => {
+  const b = balanceOf(s, KID)
+  return b.total === 13 && b.saved === 3 && b.spendable === 10
+})())
+s = baseState()
+s.redemptions = [{ id: 'r1', kidId: KID, productId: 'p1', productName: '冰淇淋', cost: 4, ts: 3, status: 'pending' }]
+check('B2 有待审批：spendable 预留 4 → 6', balanceOf(s, KID).spendable === 6)
+s.redemptions[0].cost = 100
+check('B2 待审批超额：spendable 不为负 → 0', balanceOf(s, KID).spendable === 0)
+s = baseState()
+s.redemptions = [{ id: 'r1', kidId: KID, productId: 'p1', productName: 'x', cost: 4, ts: 3, status: 'approved' }]
+check('B2 已审批不占额：spendable 仍 10', balanceOf(s, KID).spendable === 10)
+
+// ---- B4：单元挑战答错必须提前复习；认识/再看看保持原 dueAt（防雪崩）----
+const farDue = Date.now() + 100 * day
+let sp = { progress: [mkProg('i1', farDue)] }
+recordSprintExposure(sp, KID, 'i1', 'wrong')
+const afterWrong = sp.progress[0].dueAt
+check('B4 答错：dueAt 从远期提前到近 2 天内', afterWrong <= Date.now() + 2 * day && afterWrong < farDue)
+
+sp = { progress: [mkProg('i2', farDue)] }
+recordSprintExposure(sp, KID, 'i2', 'known')
+check('B4 认识(非到期)：保持原 dueAt 不雪崩', sp.progress[0].dueAt === farDue)
+
+const dueSoon = Date.now() - day
+sp = { progress: [mkProg('i3', dueSoon)] }
+recordSprintExposure(sp, KID, 'i3', 'known')
+check('B4 认识(已到期)：dueAt 顺延到未来', sp.progress[0].dueAt > dueSoon)
+
+// ---- B5：ensureLog 不追溯打断已开始/已完成的当天打卡 ----
+const s5 = { plans: [], logs: [] }
+const k5 = { id: KID, name: 't', avatar: 'x', pin: '1234' }
+const DATE = '2026-11-11'
+let l5 = ensureLog(s5, k5, DATE)
+check('B5 新建当天：learn/review/follow 三类齐全', l5.tasks.length === 3 && l5.tasks.map((t) => t.key).join(',') === 'learn,review,follow')
+check('B5 新建当天：allDone=false', l5.allDone === false)
+
+// 模拟孩子完成第一个任务（当天已开始）
+l5.tasks[0].done = true
+const before5 = l5.tasks.map((t) => t.key).join(',')
+ensureLog(s5, k5, DATE) // 已开始 → 必须保持原结构，不被追溯改
+const after5 = l5.tasks.map((t) => t.key).join(',')
+check('B5 已开始当天：ensureLog 不重建/不增删任务', before5 === after5)
+check('B5 已开始当天：已完成任务保留 done', l5.tasks[0].done === true)
+check('B5 已开始当天：allDone 不被误置（仍有未完成任务）', l5.allDone === false)
+
+// 反向：未开始的旧记录（手动退化成只含 learn）→ ensureLog 按当前计划重建为完整三类
+const s5b = { plans: [], logs: [] }
+let l5b = ensureLog(s5b, k5, '2026-11-12')
+l5b.tasks = l5b.tasks.filter((t) => t.key === 'learn') // 模拟旧数据/旧计划只剩 learn
+l5b.allDone = false
+ensureLog(s5b, k5, '2026-11-12') // 未开始 → 重建为完整三类
+check('B5 未开始当天：按最新计划重建为三类', l5b.tasks.length === 3)
+
+if (failed) {
+  console.error(`smoke-unit 失败 ${failed} 项`)
+  process.exit(1)
+}
+console.log('smoke-unit 全部通过')

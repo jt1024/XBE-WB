@@ -1,7 +1,7 @@
 import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 
-const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
+import { BASE } from './_config.mjs'
 const CHROME = chromePath()
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }

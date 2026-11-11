@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core'
 import { createServer } from 'node:http'
 import { enterParent } from './enter-parent.mjs'
 
-const BASE = process.env.BASE_URL || 'http://localhost:4173'
+import { BASE } from './_config.mjs'
 const MOCK_PORT = 5199
 
 // mock：单词（无空格）→ word；问句/句号结尾 → sentence；其余 → phrase

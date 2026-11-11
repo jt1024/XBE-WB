@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 import fs from 'node:fs'
 
-const BASE = process.env.BASE_URL || 'http://127.0.0.1:5173'
+import { BASE } from './_config.mjs'
 const CHROME = chromePath()
 const BACKUP = 'docs/backup-test.json'
 

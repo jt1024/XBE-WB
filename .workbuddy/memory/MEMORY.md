@@ -6,7 +6,7 @@
 两个孩子（老大五年级 / 老二幼儿园大班）的家庭英语学习网站：家长后台录内容看报告，孩子端翻卡 / 听写 / SM-2 / 跟读评测 / 单元挑战 / 学分商店。
 
 ## 技术与数据（现状）
-- Vite 5 + React 18 + TS；dev / preview 均 5173，冒烟脚本用 `BASE_URL` 覆盖（部分脚本默认 4173，见 P0-3）。
+- Vite 5 + React 18 + TS；dev / preview 均 5173，冒烟脚本统一 `BASE_URL` 默认 5173（`scripts/_config.mjs`）。
 - 数据默认 localStorage，登录 WorkBuddy 云账号后单行同步到 `family_state`（RLS 按 owner_id）。**仍是整包 JSON + 2.5s 防抖上传，但 11-11 16:28 起写入走 CAS、同步走行级合并**；无实时订阅、无服务端历史版本。
 - **同步现状（16:28，需求文档 §10.8）**：`syncMerge.ts` 学习域 8 键做行级并集（本机为底补云端独有行、冲突保本机，`redemptions` 裁决状态取云端）；内容域 kids/units/items/plans/products 按**业务键**三方 diff（单方改取改的、单方删不复活、双方改取云端内容但**保留本机 id**、双方新增都保留），`settings` 逐字段合并，仅 version/familyName/parentPin 三标量整包裁决。**绝不用随机 `uid()` 做行键**（两设备各导一次同一册会复制两套）；`normalizedRow()` 剔除 id/createdAt、unitId 换单元名；合并后统一 `remapItemUnitIds()`。快照 `english-home-last-sync` 含 `hashes` + `rows`（`hashContentRows()` 约 177KB）+ `version`，旧快照自动退化。
 - **CAS**：云端 `family_state` 已加 `version bigint NOT NULL DEFAULT 1` + `BEFORE UPDATE` 触发器 `family_state_bump_version()` 服务端自增（旧客户端 upsert 也会让版本变化，新旧混用可检测并发）；`cloudSync.ts` 的 `casUpdate()` = `.update(payload).eq('version', expected).select(...)`，0 行 → 冲突 → `smartSync()` 最多 3 次重拉合并重试；`casInsert()` 首行；列不存在回落 `updated_at` 条件；`schedulePush()` 也走 CAS，冲突广播 `sync-status: conflict`，`SyncButton.tsx` 有监听与可见提示。**schema 迁移已执行并验证（PostgREST 认得 version），16:41 第十次发布后线上已是新客户端**（8 特征串 `ONLINE_VERIFY_PASS`）。
@@ -31,8 +31,8 @@
 ## 发布与域名
 - 线上 `https://kids-english-home.app.workbuddy.host/?sharecode=3ON7DDCKUO`（必须带 sharecode）；发布按本地目录关联应用（appId 见 `.workbuddy/applications.yaml`），覆盖代码但地址不变，**词条数据靠账号云同步**；**每次发布必须用户明确说「发布」；17:01 起「发布前先存 GitHub」为固定动作**（提交 + tag + push 后再构建发布；用户说「发布」即触发整条链，只发布不存档说「只发布」）。
 - 发布史：11-06 三次（20:57 第五次随 commit `d5a0937` 提交 GitHub）→ 11-09 20:36 第六次 → 11-10 11:36 第七次（智能同步+账号体系+同步修复+去弹窗）→ 11-10 19:50 第八次（雅思六册）→ 11-10 20:03 第九次（分组头改名）→ **11-11 16:41 第十次**（11-11 全部改动：首次设密 / 统一 PIN / 发音两轮 / 学习域并集+备份 / 内容域行级合并+CAS；链接不变、`ONLINE_VERIFY_PASS`、云模型正常）。**17:08 首次补交完成**：commit `b1adac9`（65 文件 / +18582 行）+ tag `release-20261111-1641` 已推送 `origin/main`，工作区干净。
-- **当前线上＝本地（16:41 第十次发布）**：学习域行级并集、内容域逐行三方合并、CAS 与冲突提示、首次设密、统一 PIN、朗读整段优先全部生效，**「点同步后积分清零」事故已堵住**。**发布后未缓存旧页面的设备需刷新一次才会拿到新代码**。遗留：云端无历史版本 / 服务端回滚 / 删除墓碑（第 ④ 层）。**线上校验必须走浏览器会话**（直连 curl 抓 `/src/*.ts` 会 403）；后续每次发布仍需用户明确说「发布」。
-- 回归：27 个脚本全绿 + build 387.74 kB；`check-sign` 无断言永远 exit 0，「全绿」只代表冒烟+构建通过。新增 `smoke-contentmerge.mjs`(33)、`smoke-cas.mjs`(16)、`smoke-syncloss.mjs`(16)、`smoke-learning-backup.mjs`(13)。
+- **当前线上＝本地（16:41 第十次发布）**：学习域行级并集、内容域逐行三方合并、CAS 与冲突提示、首次设密、统一 PIN、朗读整段优先全部生效，**「点同步后积分清零」事故已堵住**。**发布后未缓存旧页面的设备需刷新一次才会拿到新代码**。遗留：云端无历史版本 / 服务端回滚 / 删除墓碑（第 ④ 层）。**线上校验必须走浏览器会话**（直连 curl 抓 `/src/*.ts` 会 403）；后续每次发布仍需用户明确说「发布」。**20:17 阶段2 B5-B7 已修（ensureLog 不追溯 / speak 并发 / ErrorBoundary），待第十一次发布**。**20:50 全量本地回归（Playwright，27 个脚本，排除 4 个需真实密钥的凭证脚本）：27/27 全绿，退出码 0；回归中修掉 B2 审批漏置 `status='approved'` 与 `test-all.mjs` 的 `fileURLToPath` 误从 `node:path` 导入两处 bug**。
+- 回归：`npm test`(`scripts/test-all.mjs`) 自动拉起 vite、汇总 31 个本地冒烟/自检并以非零退出码报错；`smoke-unit.mjs`(17 纯函数，覆盖 B2/B3/B4/B5) + `scripts/_config.mjs` 统一 `BASE_URL` 默认 5173；`check-sign`/`check-ise`/`check-ai` 已补断言与非零退出；build 389.07 kB（20:17 阶段1+阶段2 B1-B7 已落）。`check-sign` 不再「永远 exit 0」。新增 `smoke-contentmerge.mjs`(33)、`smoke-cas.mjs`(16)、`smoke-syncloss.mjs`(16)、`smoke-learning-backup.mjs`(13)。
 
 ## 多设备开发
 - GitHub 私有仓库 `git@github.com:jt1024/XBE-WB.git`（main）。**Git 仅在用户明确提出提交 / 推送时执行**（含 add/commit/status）。**17:01 更新**：用户已把「发布前存档」预授权为固定动作，之后每次发布前按流程执行；17:08 用户给出明确指令后首次补交已完成（SSH 通道验证可用），以后按固定流程执行。跨设备靠本文件 + README + 每日日志交接。
@@ -40,8 +40,8 @@
 ## 技术债（11-11 13:25 审视，详见需求文档 §10）
 - 核心判断：**规模假设失效**（283 条单机原型 → 7395 条 / 多设备 / 孩子每天用 / 外部凭证，底层仍是整包 JSON + 全量深拷贝 + 单 chunk）。
 - **P0-1 代码单点（17:08 已消除）**：11-09 起未提交的改动已随 `b1adac9` 推送 GitHub 并打 tag `release-20261111-1641`，本机不再是唯一副本、可按 tag 回滚。
-- **P0-3 回归基线有水分**：`check-sign.mjs` 无断言、默认端口分裂（4173/5173 vs vite 5173）。
-- **P1 真 bug**：单元挑战跳卡 `KidApp.tsx:508,522`；兑换用 `b.total` 致储蓄罐穿透 `KidApp.tsx:1261` / `ParentApp.tsx:1057`；`speak()` 单例 `cancelCurrent` 并发挂起；听写归一化删连字符 `store.ts:389`；`ensureLog` 改计划追溯打断打卡 `store.ts:217`；`recordSprintExposure` 答错不提前复习 `store.ts:526`；无 ErrorBoundary。
+- **P0-3 回归基线（19:58 已修）**：`check-sign`/`check-ise`/`check-ai` 已补断言与非零退出；端口统一 5173（`scripts/_config.mjs`）；新增 `npm test` 汇总 runner + `smoke-unit` 纯函数单测。
+- **P1 真 bug（阶段2 B1-B7 已修，待发布）**：B1 单元挑战跳卡（SprintSession 改 `remaining[0]`）；B2 兑换透支（spendable 预留待审批 + 审批复核余额；**20:50 回归发现 `decide` 重写漏置 `r.status='approved'`（扣分执行了但状态留 pending），已补回**）；B3 听写归一化连字符当空格（`store.ts` normalizeAnswer）；B4 答错提前复习（wrong 不再恢复 dueAt）；B5 `ensureLog` 改计划追溯打断打卡（当天已开始/已完成则不动 tasks 结构，未开始按最新计划重建，最小修复未引 schema 版本）；B6 `speak()` 单例并发挂起（引入 `activeSpeak` 上下文，新朗读先取消上一个确保旧 Promise 必 settle）；B7 新增 `ErrorBoundary` 包裹根避免白屏。**仅剩 P1 安全（11-11 13:25 审视）：全局讯飞 APISecret / `ise_usage` 客户端自报 / DeepSeek Key 明文本机；手机验证码独立账号入口应下掉，根除需服务端代理**。
 - **P1 安全**：全局讯飞 APISecret 登录用户可读、`ise_usage` 客户端自报、DeepSeek Key 明文本机；手机验证码独立账号入口应下掉。根除需服务端代理。
 - **待拍板（17:01 收敛）**：按 P0→P1 开工？是否加后端代理？线上是否改用 dist 静态托管（现状线上疑似 dev server 部署，dist 从未上线）？**已拍板**：git 提交纳入每次发布固定动作（见「发布与域名」）。
 

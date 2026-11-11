@@ -12,7 +12,7 @@ import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import { enterParent, enterKid } from './enter-parent.mjs'
 
-const BASE = process.env.BASE_URL || 'http://localhost:4173'
+import { BASE } from './_config.mjs'
 const log = (m) => console.log('· ' + m)
 const fail = (m) => { console.error('✗ ' + m); process.exitCode = 1 }
 const assert = (ok, m) => ok ? log(m) : fail(m)

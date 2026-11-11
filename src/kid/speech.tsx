@@ -36,8 +36,13 @@ export function loadVoices(): Promise<void> {
 }
 
 let currentAudio: HTMLAudioElement | null = null
-/** 当前朗读的取消句柄：切题 / 退出时立即收尾，避免按钮一直停在「播放中…」 */
-let cancelCurrent: (() => void) | null = null
+/**
+ * 当前朗读上下文：每次 speak() 注册自己的取消句柄。
+ * 新一次 speak() 会先取消上一个仍在进行的朗读，确保旧 Promise 必然 settle，
+ * 避免连续点读时旧朗读被单例覆盖而永久悬挂（按钮卡在「播放中…」）。
+ */
+interface SpeakCtx { cancel: () => void }
+let activeSpeak: SpeakCtx | null = null
 
 /** 系统 TTS 的基础 API 是否存在（存在 ≠ 真的能发声，见下方探测说明） */
 function hasTts(): boolean {
@@ -160,28 +165,29 @@ export function speak(text: string, rate = 0.85): Promise<void> {
     let ttsGuard: number | null = null
     let ttsEndGuard: number | null = null
 
+    // 取消上一个仍在进行的朗读，确保旧 Promise 必然 settle（不再悬挂）
+    if (activeSpeak) { try { activeSpeak.cancel() } catch { /* ignore */ } }
+
     const finish = (msg?: string): void => {
       if (settled) return
       settled = true
       if (chainGuard !== null) window.clearTimeout(chainGuard)
       if (ttsGuard !== null) window.clearTimeout(ttsGuard)
       if (ttsEndGuard !== null) window.clearTimeout(ttsEndGuard)
-      cancelCurrent = null
+      if (activeSpeak === ctx) activeSpeak = null
       currentAudio = null
       if (msg) diag(msg)
       resolve()
     }
 
-    cancelCurrent = () => {
-      // 先置 settled，否则 cancel() 触发的 onerror 会把已取消的朗读又拉起来
+    const cancelCurrent = (): void => {
+      // 先暂停/取消底层音频，再 settle，避免「已取消却仍在响」把旧 Promise 又拉起来
+      if (currentAudio) { try { currentAudio.pause() } catch { /* ignore */ } }
+      if (hasTts()) { try { window.speechSynthesis.cancel() } catch { /* ignore */ } }
       finish()
-      if (currentAudio) {
-        try { currentAudio.pause() } catch { /* ignore */ }
-      }
-      if (hasTts()) {
-        try { window.speechSynthesis.cancel() } catch { /* ignore */ }
-      }
     }
+
+    const ctx: SpeakCtx = { cancel: cancelCurrent }
 
     /** 逐词连播在线 MP3：同一个 Audio 元素，首个 play() 仍留在用户手势栈里 */
     const playChain = (): void => {
@@ -288,17 +294,15 @@ export function speak(text: string, rate = 0.85): Promise<void> {
     }
 
     // 单词永远走词典 MP3；多词文本按设备能力决定「整段连读」还是「逐词连播」
+    activeSpeak = ctx
     if (isSingleWord || preferChain(words)) playChain()
     else tryTts()
   })
 }
 
 export function stopSpeaking() {
-  if (cancelCurrent) cancelCurrent()
-  if (currentAudio) {
-    try { currentAudio.pause() } catch { /* ignore */ }
-    currentAudio = null
-  }
+  if (activeSpeak) { try { activeSpeak.cancel() } catch { /* ignore */ } }
+  if (currentAudio) { try { currentAudio.pause() } catch { /* ignore */ } }
   if (hasTts()) window.speechSynthesis.cancel()
 }
 

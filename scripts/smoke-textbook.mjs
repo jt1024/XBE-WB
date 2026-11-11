@@ -16,7 +16,7 @@ import { chromePath } from './browser.mjs'
 import { chromium } from 'playwright-core'
 import { enterParent } from './enter-parent.mjs'
 
-const BASE = process.env.BASE_URL || 'http://localhost:4173'
+import { BASE } from './_config.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const g5Path = path.join(root, 'docs/textbooks/jkj-gz-g5a-en.csv')
 const g1Path = path.join(root, 'docs/textbooks/swe-gz-g1a-en.csv')

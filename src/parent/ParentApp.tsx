@@ -1053,13 +1053,28 @@ function ApproveTab({ s }: { s: AppState }) {
     update((d) => {
       const r = d.redemptions.find((x) => x.id === id)!
       if (r.status !== 'pending') return
-      r.status = ok ? 'approved' : 'rejected'
       r.decidedAt = Date.now()
-      if (ok) {
-        d.ledger.push({ id: uid(), kidId: r.kidId, ts: Date.now(), delta: -r.cost, reason: `兑换：${r.productName}` })
-        const p = d.products.find((x) => x.id === r.productId)
-        if (p) p.stock = Math.max(0, p.stock - 1)
+      if (!ok) {
+        r.status = 'rejected'
+        return
       }
+      // 审批时复核余额：可用额需扣除其它待审批兑换（本笔自身不计入），避免透支
+      const entries = d.ledger.filter((e) => e.kidId === r.kidId)
+      const total = entries.reduce((a, e) => a + e.delta, 0)
+      const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
+      const otherPending = d.redemptions
+        .filter((x) => x.kidId === r.kidId && x.status === 'pending' && x.id !== r.id)
+        .reduce((a, x) => a + x.cost, 0)
+      const avail = total - saved - otherPending
+      if (avail < r.cost) {
+        r.status = 'rejected'
+        r.note = '余额不足（可能已转入储蓄罐），已自动拒绝'
+        return
+      }
+      r.status = 'approved'
+      d.ledger.push({ id: uid(), kidId: r.kidId, ts: Date.now(), delta: -r.cost, reason: `兑换：${r.productName}` })
+      const p = d.products.find((x) => x.id === r.productId)
+      if (p) p.stock = Math.max(0, p.stock - 1)
     })
   return (
     <div>

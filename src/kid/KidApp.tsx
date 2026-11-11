@@ -501,11 +501,11 @@ function SprintSession({
   )
   const total = all.length
   const remaining = all.filter((i) => !sprint.doneItemIds.includes(i.id))
-  const [idx, setIdx] = useState(0)
   const [flipped, setFlipped] = useState(false)
   const doneCount = total - remaining.length
   const finished = remaining.length === 0
-  const cur = remaining[Math.min(idx, Math.max(0, remaining.length - 1))]
+  // 始终指向「下一个未作答」的词，避免 doneItemIds 增长导致 remaining 缩短时错位跳卡
+  const cur = remaining[0]
 
   useEffect(() => () => stopSpeaking(), [])
 
@@ -519,7 +519,6 @@ function SprintSession({
     setSprint(next)
     setFlipped(false)
     stopSpeaking()
-    setIdx((i) => Math.min(i + 1, Math.max(0, remaining.length - 1)))
   }
 
   if (finished) {
@@ -595,9 +594,7 @@ function SprintSession({
           </div>
         )}
         <div className="card-nav">
-          <button className="ghost" disabled={idx === 0} onClick={() => { setFlipped(false); setIdx((i) => Math.max(0, i - 1)) }}>← 上一个</button>
           <span className="muted">第 {doneCount + 1} / {total} 个（含已过关）</span>
-          <button className="ghost" onClick={() => { if (!flipped) setFlipped(true); else { setFlipped(false); setIdx((i) => Math.min(i + 1, Math.max(0, remaining.length - 1))) } }}>{flipped ? '下一个 →' : '看答案 →'}</button>
         </div>
       </div>
     </div>
@@ -1258,8 +1255,8 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
   }
 
   const redeem = (p: { id: string; name: string; cost: number }) => {
-    if (b.total < p.cost) {
-      window.alert(`还差 ${p.cost - b.total} 分哦，继续加油！`)
+    if (b.spendable < p.cost) {
+      window.alert(`还差 ${p.cost - b.spendable} 分哦，继续加油！`)
       return
     }
     if (!window.confirm(`用 ${p.cost} 学分兑换「${p.name}」？家长批准后扣分。`)) return
