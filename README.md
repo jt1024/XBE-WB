@@ -137,6 +137,15 @@ docs/             需求文档与截图
 
 **边界**：用户规则是 git 操作必须明确指令。本条把「发布前存档」预授权为固定动作；**17:08 用户已给出首次补交的明确指令并完成**（commit `b1adac9` + tag `release-20261111-1641` 已推送远端）。发布与提交是两个独立动作；只发布不想存档时说「只发布」。
 
+### 静态托管发布要点（11-12 第十二次发布起，D3 落地）
+
+线上已改为 **dist 静态产物**，不再是 vite dev server，发布步骤补两点：
+
+- `npm run build` 后，把 `dist/` 内容复制到临时目录 `site/`（`site/` 发布后删除、不入库，每次发布重新生成）；托管发布参数：`directory` 仍用项目根（保链接不变）、`language=static`、`port=3000`、`startCmd=python3 -m http.server 3000 --bind 0.0.0.0 --directory site`、`appId` 复用 `wbapp_XiSqNqi2ANTKLRjF9iijiv`。
+- **不要在 `startCmd` 里写 `$PORT`**：平台实测不展开该变量，Python 会退回默认 8000，而平台在 3000 探测 → `SITES_START_FAILED`。端口必须写死并同步传 `port: 3000`。
+- 校验口径变了：`/src/*` 应为 404（证明非 dev server）；`window.__BUILD__.commit` 由本地带 git 的构建注入，可与 HEAD 确定性比对（`check-online.mjs`）。云 SDK 用绝对 `endpoint`，`/.cloud/*` 由平台网关分流，静态托管不影响登录/同步。
+- 发布失败且 `retryable:false` 时会**重启原应用沙箱、链接可能临时打不开**；平台禁止自行改参重试，须用户明确授权后重发。
+
 **需用户配合的一次性前提**：本机到私有仓库 `git@github.com:jt1024/XBE-WB.git` 的推送权限（SSH key 或 HTTPS + PAT）。未配置则推送失败，需在 GitHub → Settings → SSH and GPG keys 添加公钥。
 
 ## 多设备开发（公司 ↔ 家里）

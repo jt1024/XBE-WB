@@ -25,7 +25,7 @@
 - 回归中暴露并修复：B2 审批逻辑漏置 `status='approved'`（余额复核通过却不置状态，导致待审批态）；`test-all.mjs` 误从 `node:path` 导入 `fileURLToPath`（属 `node:url`）
 - 本地浏览器套件回归 27/27 全绿（含主流程 `smoke.mjs` 兑换审批）；`tsc -b` 与 `npm run build` 通过
 
-## 2026-11-11 23:55 · 第十二次发布（release-20261111-2355）
+## 2026-11-12 上午上线 · 第十二次发布（commit / tag 11-11 23:55，release-20261111-2355）
 
 - **A 删除墓碑（第 ④ 层根除）**：`AppState.tombstones` 业务键集合，删除词条 / 清空单元 / 删商品 / 删孩子自动登记；
   合并时取双方并集并按墓碑过滤内容行——旧设备回传「删除前整包」不再复活已删内容（此前唯一不可逆生产风险）；
@@ -36,8 +36,12 @@
   根治线上 `window.__BUILD__.commit` 显示 `unknown`、`check-online` 无法确定性校验的问题
 - `test-all.mjs` 将 `list-models.mjs` 移入 EXCLUDE（需真实云登录会话才有 `/.cloud/llm/models` 响应，与 check-online 同类）
 - 本地回归 31/31 全绿（新增 smoke-tombstone；smoke-syncmerge 补 tombstones 字段写回条件后 13 项全过）；`tsc -b` 通过
+- 发布方式改为 dist 静态托管：本地 `npm run build` 产物复制到 `site/`，沙箱用 `python3 -m http.server --directory site` 服务；`window.__BUILD__.commit` = `587e0f6`，线上可确定性比对
+- **发布状态（11-12 上午，已上线）**：`verified:true`，链接不变（sharecode `3ON7DDCKUO`）。浏览器会话校验：HTTP 200 / 标题「英语自学屋」/ `window.__BUILD__.commit` 与本地 HEAD 一致 / 无 pageerror 与 4xx；`/src/kid/speech.tsx` 返回 404 证明线上已不是 dev server；`/.cloud/llm/models` 由网关返回 401 JSON（非静态 404）证明云通道分流仍在。**插曲**：首次发布 `SITES_START_FAILED`（`startCmd` 里 `$PORT` 未展开 → Python 退回默认 8000，平台探测 3000 超时），失败重启了原沙箱致链接临时不可用；用户明确授权后把端口写死 3000 重发恢复。**遗留已于 11-13 08:38 关闭**：用户明确指令「提交github」后权限放行，`git push origin main --tags` 成功，远端 main = `587e0f6`、远端已有 tag `release-20261111-2355`（此前因读 `~/.ssh/` 密钥被权限规则拒绝）。
 
-## 待发布（本次未上线）
+## 2026-11-13 08:38 · 第十三次发布（release-20261113-0838）
 
-（无）
-
+- **性质**：补推送 + 文档归档 + 按固定链重新部署，**业务代码零改动**（与第十二次 `587e0f6` 同一份源码）。
+- 归档内容：第十二次发布状态从「未上线」更正为「已上线」并关闭 git 遗留；需求文档 §10.9 与变更记录同步；README 新增「静态托管发布要点」（端口写死 3000、`site/` 临时目录、`$PORT` 不展开、失败会重启沙箱）；项目 MEMORY.md 与 11-12 / 11-13 每日日志入仓。
+- 发布方式沿用静态托管：`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`（`language=static`、`port=3000`、复用 appId）。因 HEAD 变化重新构建，让 `window.__BUILD__.commit` 与本次提交一致。
+- 线上校验结果在本条发布完成后以会话为准；**发布后不再 commit**，避免本地 HEAD 变化使线上构建清单失去确定性比对能力。
