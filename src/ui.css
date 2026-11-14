@@ -103,6 +103,23 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 }
 .task-hint span { flex: 1; }
 .task-hint button { padding: 2px 8px; font-size: 12px; }
+/* 24：「怎么学」收进标题行的 ? 图标，点开才显示；刻意不复用 .task-hint（无词提示靠它计数） */
+.help-toggle {
+  width: 26px; height: 26px; padding: 0; margin-left: 8px;
+  border-radius: 50%; border: 1px solid var(--line);
+  background: var(--purple-lt); color: var(--purple);
+  font-size: 15px; font-weight: 700; line-height: 1;
+  vertical-align: middle; flex-shrink: 0;
+}
+.help-toggle:hover, .help-toggle[aria-expanded="true"] { background: var(--purple); color: #fff; }
+.howto-panel {
+  margin: 10px 0 2px; padding: 10px 12px; border-radius: 10px;
+  background: var(--purple-lt); color: var(--tx2); font-size: 13px; line-height: 1.7;
+}
+.howto-panel b { color: var(--tx); }
+.howto-panel p + p { margin-top: 4px; }
+.howto-foot { text-align: right; margin-top: 6px; }
+.howto-foot button { padding: 2px 8px; font-size: 12px; }
 
 .flash-wrap { text-align: center; padding: 10px 0; }
 .flash-card {
@@ -113,12 +130,16 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .flash-card .en { font-size: 30px; font-weight: 600; letter-spacing: .5px; }
 .flash-card .zh { font-size: 20px; color: var(--tx2); }
 .flash-card .tip { font-size: 12px; color: var(--tx2); }
-/* 翻卡方向切换（英→中 / 中→英）；中→英时中文是正面主内容，需要放大 */
+/* 翻卡方向：家长在「家庭设置」按孩子设定，孩子端只读展示，不再有切换按钮 */
 .flash-mode { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; }
 .flash-mode > .muted { flex: 0 0 auto; font-size: 12px; }
-.flash-mode .seg { flex: 1 1 auto; gap: 6px; }
-.flash-mode .seg button { min-width: 0; padding: 6px 10px; font-size: 13px; }
+.flash-mode .chip { font-size: 12px; flex: 0 0 auto; }
 .flash-card .zh.front-zh { font-size: 30px; font-weight: 600; line-height: 1.35; color: var(--tx); letter-spacing: .5px; }
+/* 随机档：正面标出本张方向，避免孩子猜「这轮是哪一种」 */
+.flash-card .dir-chip {
+  align-self: center; font-size: 12px; color: var(--tx2);
+  border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px;
+}
 .pbar { height: 8px; border-radius: 99px; background: var(--purple-lt); overflow: hidden; margin: 8px 0 14px; }
 .pbar > div { height: 100%; background: var(--purple); border-radius: 99px; transition: width .2s; }
 .score-big { font-size: 44px; font-weight: 700; color: var(--purple); text-align: center; }

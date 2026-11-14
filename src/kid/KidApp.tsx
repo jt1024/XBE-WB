@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
-import { AppState, DayTask, DictationEntry, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, UnitSprint } from '../types'
+import { AppState, DayTask, DictationEntry, FlashMode, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, UnitSprint } from '../types'
 import {
   getState, subscribe, update, uid, today, ensureLog, balanceOf, streakOf, getLog, dueCount,
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
@@ -67,6 +67,8 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   const [tab, setTab] = useState<'today' | 'credits' | 'notes' | 'growth' | 'sprint'>('today')
   const [session, setSession] = useState<{ key: TaskKey; items: Item[] } | null>(null)
   const [emptyHint, setEmptyHint] = useState<TaskKey | null>(null)
+  /** 24：「怎么学」默认隐藏，点标题行的 ? 才内联展开，不再常驻占一整张卡片 */
+  const [helpOpen, setHelpOpen] = useState(false)
   const [composer, setComposer] = useState<{ item?: Item } | null>(null)
   const date = today()
   const log = getLog(s, kid.id, date)
@@ -191,8 +193,26 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
               <div>
                 {streak > 0 && <span className="flame">🔥 连续 {streak} 天</span>}
                 <span className="chip" style={{ marginLeft: 8 }}>⭐ {balance.spendable} 分</span>
+                <button
+                  type="button"
+                  className="help-toggle"
+                  aria-label="怎么学"
+                  aria-expanded={helpOpen}
+                  title="怎么学"
+                  onClick={() => setHelpOpen((v) => !v)}
+                >?</button>
               </div>
             </div>
+            {helpOpen && (
+              <div className="howto-panel" role="region" aria-label="怎么学">
+                <p><b>翻卡</b>：方向由家长在「家庭设置」里按孩子选好。还不认汉字时用「英 → 中」——看英文、翻面看中文；认识汉字后可选「随机」，英→中 / 中→英按卡混合，避免背方向。翻面检查，点「听原音」熟悉发音（中 → 英的正面不播原音，避免直接听到答案）；想练开口去单独的「跟读练习」。</p>
+                <p><b>复习</b>：系统按遗忘规律挑出该复习的词，越熟的词出现得越少。</p>
+                <p><b>听写</b>：听发音在纸上写，写完拍照给家长看，再把写的词输进去自动批改，写错的词会自动回到复习清单。</p>
+                <div className="howto-foot">
+                  <button type="button" className="ghost" onClick={() => setHelpOpen(false)}>知道了 ✓</button>
+                </div>
+              </div>
+            )}
             {allDone && (
               <div className="card" style={{ background: 'var(--teal-lt)', borderColor: '#bfe8d9', margin: '10px 0' }}>
                 🎉 今日完成！明天见～
@@ -223,14 +243,6 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
               ))}
             </div>
           </div>
-          <div className="card">
-            <h2>📋 怎么学</h2>
-            <p className="muted">
-              <b>翻卡</b>：默认看英文想中文，也能切成「中 → 英」看中文想英文；翻面检查，点「听原音」熟悉发音；想练开口就去单独的「跟读练习」。<br />
-              <b>复习</b>：系统按遗忘规律挑出该复习的词，越熟的词出现得越少。<br />
-              <b>听写</b>：听发音在纸上写，写完拍照给家长看，再把写的词输进去自动批改，写错的词会自动回到复习清单。
-            </p>
-          </div>
         </>
       )}
 
@@ -253,6 +265,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
         <FlashSession
           kidId={kid.id}
           items={session.items}
+          mode={kid.flashMode ?? 'en2zh'}
           onFinish={(items, known) => {
             markDone(session.key)
             setSession(null)
@@ -602,40 +615,51 @@ function SprintSession({
 }
 
 /**
- * 翻卡方向：'en2zh' = 看英文想中文（原有行为），'zh2en' = 看中文想英文。
- * 纯 UI 偏好，只存本机 localStorage，不进 AppState / 不随云同步整包覆盖。
- * 按孩子隔离：两个孩子共用一台设备时，各自的方向互不影响。
+ * 翻卡方向由家长在「家庭设置」按孩子设定（Kid.flashMode，进 AppState、随云同步），
+ * 孩子端只读受控：'en2zh' 只出英文正面（适合还不认汉字的幼儿，翻面才看中文），
+ * 'random' 把英→中 / 中→英按卡混合（适合认识汉字、要练英文产出的孩子）。
+ * 旧的「会话内三档切换 + 本机 localStorage 偏好」已废弃：换设备不生效，
+ * 也挡不住幼儿误切到看不懂的中文题面。旧本机键不再读取，家长重新设一次即可。
  */
-type FlashMode = 'en2zh' | 'zh2en'
-const FLASH_MODE_KEY = 'english-home-flash-mode'
-const flashModeKey = (kidId: string) => `${FLASH_MODE_KEY}:${kidId}`
-function readFlashMode(kidId: string): FlashMode {
-  try {
-    return localStorage.getItem(flashModeKey(kidId)) === 'zh2en' ? 'zh2en' : 'en2zh'
-  } catch {
-    return 'en2zh'
-  }
+type FlashDir = 'en2zh' | 'zh2en'
+
+/**
+ * 随机档的方向表：会话开始时按词条 id 固定下来，重渲染 / 翻回上一张都不会跳方向。
+ * 两张一组、组内一英一中且起始方向随机 —— 既保证两向都出现，也避免连出一片同向卡。
+ */
+function randomDirections(items: Item[]): Map<string, FlashDir> {
+  const map = new Map<string, FlashDir>()
+  let first: FlashDir = 'en2zh'
+  items.forEach((it, i) => {
+    if (i % 2 === 0) first = Math.random() < 0.5 ? 'en2zh' : 'zh2en'
+    map.set(it.id, i % 2 === 0 ? first : (first === 'en2zh' ? 'zh2en' : 'en2zh'))
+  })
+  return map
 }
 
 /** 翻卡学新词 / 复习巩固：只听原音 + 翻面作答，不放跟读录音与「记一句」入口 */
 function FlashSession({
-  kidId, items, onFinish, onClose,
+  kidId, items, mode, onFinish, onClose,
 }: {
   kidId: string
   items: Item[]
+  /** 家长设置、只读传入；孩子端没有切换入口 */
+  mode: FlashMode
   onFinish: (items: Item[], knownCount: number) => void
   onClose: () => void
 }) {
   const [idx, setIdx] = useState(0)
   const [flipped, setFlipped] = useState(false)
-  /** 本次会话的翻卡方向，默认英→中；按孩子记到本机，下次进翻卡仍是上次选择 */
-  const [mode, setMode] = useState<FlashMode>(() => readFlashMode(kidId))
+  /** 随机档：按词条 id 固定本会话每张卡的方向；英→中档为 null */
+  const dirMap = useMemo(() => (mode === 'random' ? randomDirections(items) : null), [items, mode])
   /** 本次会话的作答记录：用于回退改答案时撤销上一次记录，避免重复计分 */
   const [answers, setAnswers] = useState<Map<string, { kind: AnswerKind; before: ItemProgress | null }>>(new Map())
   const finished = idx >= items.length
   const cur = items[Math.min(idx, items.length - 1)]
   const knownCount = [...answers.values()].filter((a) => a.kind === 'known').length
   const curAnswered = cur ? answers.get(cur.id) : undefined
+  /** 防泄题一律按「当前这张卡」的方向判定，而不是按家长设置的档位 */
+  const cardDir: FlashDir = mode === 'random' ? (dirMap?.get(cur?.id ?? '') ?? 'en2zh') : 'en2zh'
 
   useEffect(() => () => stopSpeaking(), [])
 
@@ -678,15 +702,6 @@ function FlashSession({
     setIdx(next)
   }
 
-  /** 切换方向时把当前卡翻回正面：避免「已翻面看过答案」的状态被带到另一种方向 */
-  const switchMode = (m: FlashMode) => {
-    if (m === mode) return
-    stopSpeaking()
-    setFlipped(false)
-    setMode(m)
-    try { localStorage.setItem(flashModeKey(kidId), m) } catch { /* 隐私模式下写不了，忽略即可 */ }
-  }
-
   if (finished) {
     const skipped = items.length - answers.size
     return (
@@ -715,24 +730,27 @@ function FlashSession({
           <button className="ghost" onClick={onClose}>中途退出</button>
         </div>
         <div className="pbar"><div style={{ width: `${(idx / items.length) * 100}%` }} /></div>
+        {/* 方向由家长设置，孩子端只读展示，不提供任何切换按钮 */}
         <div className="flash-mode">
           <span className="muted">翻卡方向</span>
-          <div className="seg" role="group" aria-label="翻卡方向">
-            <button className={mode === 'en2zh' ? 'on' : ''} onClick={() => switchMode('en2zh')}>英 → 中</button>
-            <button className={mode === 'zh2en' ? 'on' : ''} onClick={() => switchMode('zh2en')}>中 → 英</button>
-          </div>
+          <span className="chip" data-flash-mode={mode}>
+            {mode === 'random' ? '🎲 随机混合' : '英 → 中'} · 家长设置
+          </span>
         </div>
         <div className="flash-card" onClick={() => setFlipped(!flipped)}>
           {!flipped ? (
             <>
-              {mode === 'zh2en'
+              {cardDir === 'zh2en'
                 ? <div className="zh front-zh">{cur.zh}</div>
                 : <div className="en">{cur.en}</div>}
               <div className="tip">
-                {mode === 'zh2en'
+                {cardDir === 'zh2en'
                   ? '点卡片翻面看英文 · 先自己想一想'
                   : '点卡片翻面看中文 · 先听听发音'}
               </div>
+              {mode === 'random' && (
+                <div className="dir-chip">本张：{cardDir === 'zh2en' ? '中 → 英' : '英 → 中'}</div>
+              )}
             </>
           ) : (
             <>
@@ -748,8 +766,8 @@ function FlashSession({
             </>
           )}
         </div>
-        {/* 中→英时正面播放英文等于直接给答案，听原音只在翻面后出现 */}
-        {(mode === 'en2zh' || flipped) && <PronounceRow text={cur.en} compact listenOnly />}
+        {/* 中→英的卡正面播放英文等于直接给答案；随机档按当前卡判定，翻面后一律恢复 */}
+        {(cardDir === 'en2zh' || flipped) && <PronounceRow text={cur.en} compact listenOnly />}
 
         {curAnswered && (
           <div className="marked">

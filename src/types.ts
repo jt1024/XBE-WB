@@ -2,11 +2,21 @@ export type ItemType = 'word' | 'phrase' | 'sentence'
 export type Tier = 'instant' | 'privilege' | 'big'
 export type TaskKey = 'learn' | 'review' | 'dictation' | 'follow'
 
+/**
+ * 家长按孩子设置的翻卡方向（进 AppState，随云同步，孩子端只读受控）：
+ * 'en2zh' = 只出「看英文 → 翻面看中文」，正面不会出现中文题面，适合还不认汉字的幼儿；
+ * 'random' = 英→中 / 中→英按卡随机混合，适合认识汉字、可以练英文产出的孩子。
+ * 旧数据无此字段一律按 'en2zh' 处理，不需要数据迁移。
+ */
+export type FlashMode = 'en2zh' | 'random'
+
 export interface Kid {
   id: string
   name: string
   avatar: string
   pin: string
+  /** 家长设置的翻卡方向；缺省 = 'en2zh'（旧数据兼容） */
+  flashMode?: FlashMode
   /** 家长授权可学的教材 ID 列表；空 / 未设 = 全部登记教材（两个孩子都能选任意教材） */
   textbookIds?: string[]
   /** 孩子端当前选中的教材；未设时用默认教材，避免升级后旧数据突然混用两本 */

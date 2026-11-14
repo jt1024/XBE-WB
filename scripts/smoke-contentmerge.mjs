@@ -242,6 +242,33 @@ try {
     ok(bytes < 1024 * 1024, `行级快照 ${(bytes / 1024).toFixed(0)}KB < 1MB（localStorage 5MB 内）`)
   }
 
+  // ---- 14. 家长设置的 Kid.flashMode 必须进 kids 行指纹，否则改档不会跨设备同步 ----
+  {
+    const b = base()
+    const before = hashContentRows(b)
+    const after = clone(b)
+    after.kids[0].flashMode = 'random'
+    const afterRows = hashContentRows(after)
+    ok(Object.keys(before.kids).length === 1, 'kids 行指纹纳入内容域快照')
+    ok(
+      JSON.stringify(before.kids) !== JSON.stringify(afterRows.kids),
+      '只改 flashMode 也会让 kids 行指纹变化（不登记就会被云同步判成「无变化」）',
+    )
+    ok(JSON.stringify(before.items) === JSON.stringify(afterRows.items), '改孩子档位不影响 items 行指纹')
+
+    const r1 = mergeStates(clone(after), clone(b), snap(b))
+    ok(r1.merged.kids[0].flashMode === 'random', '本机家长改档、云端未改 → 合并保留本机 random')
+    const r2 = mergeStates(clone(b), clone(after), snap(b))
+    ok(r2.merged.kids[0].flashMode === 'random', '云端改档、本机未改 → 合并采纳云端 random')
+
+    const legacy = clone(b)
+    delete legacy.kids[0].flashMode
+    ok(
+      JSON.stringify(hashContentRows(legacy).kids) === JSON.stringify(before.kids),
+      '旧数据无 flashMode 时行指纹不变（undefined 被 JSON.stringify 忽略，无需数据迁移）',
+    )
+  }
+
   console.log(`SMOKE-CONTENTMERGE ${process.exitCode ? 'FAIL' : 'PASS'} · ${pass} 项通过`)
 } catch (e) {
   fail('脚本异常: ' + (e?.stack ?? e))

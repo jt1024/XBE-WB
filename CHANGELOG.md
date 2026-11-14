@@ -45,3 +45,12 @@
 - 归档内容：第十二次发布状态从「未上线」更正为「已上线」并关闭 git 遗留；需求文档 §10.9 与变更记录同步；README 新增「静态托管发布要点」（端口写死 3000、`site/` 临时目录、`$PORT` 不展开、失败会重启沙箱）；项目 MEMORY.md 与 11-12 / 11-13 每日日志入仓。
 - 发布方式沿用静态托管：`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`（`language=static`、`port=3000`、复用 appId）。因 HEAD 变化重新构建，让 `window.__BUILD__.commit` 与本次提交一致。
 - 线上校验结果在本条发布完成后以会话为准；**发布后不再 commit**，避免本地 HEAD 变化使线上构建清单失去确定性比对能力。
+
+## 2026-11-14 19:29 · 第十四次发布（release-20261114-1929）
+
+- **阶段 4 第一批上线**：§9 第 24 项「怎么学」改为标题行圆形 `?` 按钮、默认隐藏点开才展开（新增 `.howto-panel`，不复用 `.task-hint` / 不放「收起」按钮，避开 `smoke-start.mjs` 定位契约）；说明文案写明三档方向与中→英正面不播原音的原因。新增 `smoke-help.mjs` 24 项。
+- **§9 第 23 项最终形态（用户 11-14 15:20 拍板改版）**：翻卡方向从「孩子端会话内切换」改为**家长按孩子设两档**、孩子端只读受控。家长「家庭设置 → 家庭成员」新增「翻卡方向」列：`en2zh`（默认，只出英文正面、翻面看中文，适合不认汉字的幼儿）/ `random`（英→中、中→英按卡混合，适合认识汉字）。独立「中→英」档取消，仍作为随机档的一半存在；随机档按 `item.id` 固定逐卡方向，`cardDir` 驱动正面语言 / tip / 听原音防泄题（中文正面不播原音），正面有 `.dir-chip`；`SprintSession` 仍单向。
+- **数据模型**：方向偏好从本机 `localStorage['english-home-flash-mode:<kidId>']` 迁到 `Kid.flashMode`（进 AppState、随云同步，换设备生效）；`syncMerge.ts` 的 kids 行指纹登记该字段，否则家长改档被云同步判「无变化」。旧数据无字段按 `en2zh`，**无需迁移**；**旧本机键作废，家长需重新设一次**。
+- **回归**：`smoke-flashmode.mjs` 重写为 69 项（家长设置驱动 / 按孩子隔离 / 孩子端零切换入口 / 随机档逐卡防泄题 / 改档刷新生效）；`smoke-contentmerge.mjs` 33 → 39 项（kids 行指纹与三方合并）；`smoke-help.mjs` 24 项。`npm test` **32/32 全绿**、`tsc -b` 通过、`npm run build` 390.89 kB；浏览器目视验收家长表格 5 列无溢出、孩子端两档只读标签清晰。回归重绘的 `docs/shot-*.png` 随本次一并归档。
+- **发布方式**：沿用静态托管（`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`，复用 appId、链接不变）；因 HEAD 变化重新构建，`window.__BUILD__.commit` 与本次提交一致。
+- **发布后不再 commit**：校验结果与每日日志留到下次发布前归档，避免本地 HEAD 变化使线上构建清单失去确定性比对能力。

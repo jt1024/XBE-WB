@@ -1,6 +1,6 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
-import { AppState, ItemType, Kid, Tier } from '../types'
+import { AppState, ItemType, Kid, Tier, FlashMode } from '../types'
 import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems } from '../store'
 import type { LearningBackup } from '../store'
 import { KEY_LABEL } from '../syncMerge'
@@ -1489,15 +1489,40 @@ function FamilyTab({ s }: { s: AppState }) {
       <IsePanel />
       <div className="card">
         <h2>家庭成员</h2>
+        <p className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+          <b>翻卡方向</b>由家长按孩子设置，孩子端不能自己改：<b>英 → 中</b> 只出英文正面（适合还不认汉字的幼儿园孩子），翻面才看中文；<b>🎲 随机</b> 把「英→中 / 中→英」按卡混合（适合认识汉字、要练英文产出的孩子）。设置随家庭数据一起云同步，换设备后同样生效。
+        </p>
         <table>
-          <thead><tr><th>孩子</th><th>可学教材</th><th>可用 / 储蓄积分</th><th></th></tr></thead>
+          <thead><tr><th>孩子</th><th style={{ whiteSpace: 'nowrap' }}>翻卡方向</th><th>可学教材</th><th style={{ whiteSpace: 'nowrap' }}>可用 / 储蓄积分</th><th></th></tr></thead>
           <tbody>
             {s.kids.map((k) => {
               const b = balanceOf(s, k.id)
               const allowed = k.textbookIds?.length ? k.textbookIds : TEXTBOOK_DEFS.map((t) => t.id)
               return (
                 <tr key={k.id}>
-                  <td>{k.avatar} {k.name}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{k.avatar} {k.name}</td>
+                  <td>
+                    <select
+                      value={k.flashMode ?? 'en2zh'}
+                      aria-label={`${k.name} 的翻卡方向`}
+                      style={{ width: 'auto', minWidth: 116 }}
+                      onChange={(e) => {
+                        const v = e.target.value as FlashMode
+                        update((d) => {
+                          const kk = d.kids.find((x) => x.id === k.id)
+                          if (kk) kk.flashMode = v
+                        })
+                      }}
+                    >
+                      <option value="en2zh">英 → 中</option>
+                      <option value="random">🎲 随机</option>
+                    </select>
+                    <div className="muted" style={{ fontSize: 12, lineHeight: 1.4, marginTop: 4 }}>
+                      {(k.flashMode ?? 'en2zh') === 'random'
+                        ? '中英 / 英中按卡随机 · 认识汉字'
+                        : '只看英文翻面看中文 · 不认汉字'}
+                    </div>
+                  </td>
                   <td>
                     <div className="row" style={{ margin: 0, gap: 10, flexWrap: 'wrap' }}>
                       {TEXTBOOK_DEFS.map((t) => {

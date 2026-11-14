@@ -67,7 +67,9 @@ function normalizedRow(key: string, row: unknown, state: AppState): unknown {
     return { name: r.name, grade: r.grade, subject: r.subject, textbook: r.textbook, textbookId: r.textbookId, term: r.term }
   }
   if (key === 'kids') {
-    return { name: r.name, avatar: r.avatar, pin: r.pin, textbookIds: r.textbookIds, activeTextbookId: r.activeTextbookId, activeUnit: r.activeUnit }
+    // flashMode 必须登记：家长改了翻卡方向，云端/快照才会判定 kids 行有变化并同步到孩子设备。
+    // 放在末尾且旧数据为 undefined → JSON.stringify 忽略该键，旧快照指纹不变，无需迁移。
+    return { name: r.name, avatar: r.avatar, pin: r.pin, textbookIds: r.textbookIds, activeTextbookId: r.activeTextbookId, activeUnit: r.activeUnit, flashMode: r.flashMode }
   }
   if (key === 'products') {
     return { name: r.name, cost: r.cost, tier: r.tier, stock: r.stock, active: r.active }
