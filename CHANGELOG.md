@@ -54,3 +54,10 @@
 - **回归**：`smoke-flashmode.mjs` 重写为 69 项（家长设置驱动 / 按孩子隔离 / 孩子端零切换入口 / 随机档逐卡防泄题 / 改档刷新生效）；`smoke-contentmerge.mjs` 33 → 39 项（kids 行指纹与三方合并）；`smoke-help.mjs` 24 项。`npm test` **32/32 全绿**、`tsc -b` 通过、`npm run build` 390.89 kB；浏览器目视验收家长表格 5 列无溢出、孩子端两档只读标签清晰。回归重绘的 `docs/shot-*.png` 随本次一并归档。
 - **发布方式**：沿用静态托管（`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`，复用 appId、链接不变）；因 HEAD 变化重新构建，`window.__BUILD__.commit` 与本次提交一致。
 - **发布后不再 commit**：校验结果与每日日志留到下次发布前归档，避免本地 HEAD 变化使线上构建清单失去确定性比对能力。
+
+## 2026-11-14 19:37 · 第十五次发布（release-20261114-1937）
+
+- **性质**：按固定链重新部署，**业务代码零改动**（与第十四次 `7f0d259` 同一份源码）。触发原因：19:35 用户「提交github」补交了发布后归档，本地/远端 HEAD 前进到 `bf1f08c`，而线上 `window.__BUILD__.commit` 仍是发布时的 `7f0d259`，`check-online.mjs` 的 HEAD 确定性比对失效（口径差异，非回归）。
+- 本轮动作：CHANGELOG 追加本条 + 需求文档变更记录 19:37 行 → commit + tag `release-20261114-1937` + 推送 → 按新 HEAD 重新 `npm run build` → dist 静态托管发布（端口写死 3000、复用 appId、链接不变）→ 线上校验 `window.__BUILD__.commit` 与当前 HEAD 一致。
+- **不改变**：线上功能、词条数据、分享链接、云同步行为；第十四次 tag `release-20261114-1929` 仍指 `7f0d259`，作为阶段 4 第一批功能发布的回滚点保留。
+- **发布后不再 commit**，避免再次出现 HEAD 与线上构建清单不一致。
