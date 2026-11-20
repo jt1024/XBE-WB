@@ -6,7 +6,7 @@ import {
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
   recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
   itemsForUnits, recordSprintExposure, upsertSprint, removeSprint,
-  SPRINT_UNIT_CREDIT, sprintRewardKey, sprintRewardedUnits, awardSprintCredits,
+  sprintUnitCreditOf, sprintRewardKey, sprintRewardedUnits, awardSprintCredits,
 } from '../store'
 import type { AnswerKind } from '../store'
 import { PronounceRow, speak, sleep, stopSpeaking, loadVoices, useRecorder } from './speech'
@@ -70,6 +70,13 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   /** 24：「怎么学」默认隐藏，点标题行的 ? 才内联展开，不再常驻占一整张卡片 */
   const [helpOpen, setHelpOpen] = useState(false)
   const [composer, setComposer] = useState<{ item?: Item } | null>(null)
+  /** 批次1：完成任务后的轻提示「+N 学分 · 今日共 X 分」，几秒后自动消失，不弹窗 */
+  const [earnToast, setEarnToast] = useState('')
+  const showEarn = (delta: number, dayTotal: number) => {
+    if (delta <= 0) return
+    setEarnToast(`⭐ +${delta} 学分 · 今日共 ${dayTotal} 分`)
+    window.setTimeout(() => setEarnToast((cur) => (cur.startsWith(`⭐ +${delta} `) ? '' : cur)), 4000)
+  }
   const date = today()
   const log = getLog(s, kid.id, date)
   const plan = planOf(s, kid.id)
@@ -117,7 +124,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
     update((d) => {
       const k = d.kids.find((x) => x.id === kid.id)!
       ensureLog(d, k, date)
-      completeTask(d, k, date, key, () => {})
+      completeTask(d, k, date, key, showEarn)
     })
   }
 
@@ -177,6 +184,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
           <span className="muted">今天的任务从这里取词</span>
         </div>
       </div>
+      {earnToast && <div className="earn-toast" role="status">{earnToast}</div>}
       <div className="tabs">
         <button className={tab === 'today' ? 'on' : ''} onClick={() => setTab('today')}>📅 今天打卡</button>
         <button className={tab === 'sprint' ? 'on' : ''} onClick={() => setTab('sprint')}>🚀 单元挑战</button>
@@ -286,7 +294,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
               const k = d.kids.find((x) => x.id === kid.id)!
               ensureLog(d, k, date)
               recordFollow(d, k.id, date, entries)
-              completeTask(d, k, date, 'follow', () => {})
+              completeTask(d, k, date, 'follow', showEarn)
             })
             setSession(null)
             window.alert('跟读完成 ✓ 已记录，明天再练～')
@@ -306,11 +314,13 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
               const k = d.kids.find((x) => x.id === kid.id)!
               const l = ensureLog(d, k, date)
               recordDictation(d, k.id, date, entries)
-              if (allCorrect && d.settings.dictationBonus > 0) {
-                addCredits(d, k.id, d.settings.dictationBonus, '听写全对质量分')
-                l.creditsEarned += d.settings.dictationBonus
+              // 听写全对质量分在 completeTask 之外发，合并进同一条轻提示，不漏报也不弹两次
+              const bonus = allCorrect ? d.settings.dictationBonus : 0
+              if (bonus > 0) {
+                addCredits(d, k.id, bonus, '听写全对质量分')
+                l.creditsEarned += bonus
               }
-              completeTask(d, k, date, 'dictation', () => {})
+              completeTask(d, k, date, 'dictation', (delta, dayTotal) => showEarn(delta + bonus, dayTotal))
             })
           }}
           onClose={() => setSession(null)}
@@ -379,7 +389,7 @@ function SprintPanel({ s, kid, activeId, allowed }: { s: AppState; kid: Kid; act
         <h2>🚀 单元挑战</h2>
         <p className="muted">
           想一天学完或复习完一整个（或多个）单元？多选单元，一口气过完。
-          <b>每完成一个单元 +10 学分</b>（同一单元只领一次）；
+          <b>每完成一个单元 +{sprintUnitCreditOf(s)} 学分</b>（同一单元只领一次）；
           挑战只更新记忆进度，<b>不计入今日任务、不影响连续打卡</b>。
         </p>
       </div>
@@ -435,7 +445,7 @@ function SprintWizard({
   const count = def ? itemsForUnits(s, kid.id, textbookId, unitNames, typeFilter, mode).length : 0
   const canStart = unitNames.length > 0 && typeFilter.length > 0
   const rewarded = new Set(sprintRewardedUnits(s))
-  const rewardPreview = unitNames.filter((u) => !rewarded.has(sprintRewardKey(kid.id, textbookId, u))).length * SPRINT_UNIT_CREDIT
+  const rewardPreview = unitNames.filter((u) => !rewarded.has(sprintRewardKey(kid.id, textbookId, u))).length * sprintUnitCreditOf(s)
   const books = TEXTBOOK_DEFS.filter((t) => allowed.includes(t.id))
 
   return (
@@ -477,7 +487,7 @@ function SprintWizard({
         </div>
         <div className="muted">本次共 {count} 条 {count === 0 && '（请至少选 1 个单元和 1 种类型）'}</div>
         <div className="muted" style={{ marginTop: 4 }}>
-          全部过关可得 ⭐ {rewardPreview} 学分（每个 Unit {SPRINT_UNIT_CREDIT} 分，已领过的单元不重复发）
+          全部过关可得 ⭐ {rewardPreview} 学分（每个 Unit {sprintUnitCreditOf(s)} 分，已领过的单元不重复发）
         </div>
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 10, gap: 8 }}>
           <button className="ghost" onClick={onCancel}>取消</button>
@@ -539,7 +549,7 @@ function SprintSession({
     const freshUnits = sprint.unitNames.filter(
       (u) => !rewarded.has(sprintRewardKey(kid.id, sprint.textbookId, u)),
     ).length
-    const preview = freshUnits * SPRINT_UNIT_CREDIT
+    const preview = freshUnits * sprintUnitCreditOf(s)
     return (
       <div className="overlay">
         <div className="modal flash-wrap">
@@ -548,7 +558,7 @@ function SprintSession({
           <p className="muted">
             {sprint.unitNames.join('、')} 已经全部过一遍，记忆进度已更新。
             {preview > 0
-              ? `完成 ${sprint.unitNames.length} 个单元挑战，可获得 ⭐ ${preview} 学分（每个单元 ${SPRINT_UNIT_CREDIT} 分）。`
+              ? `完成 ${sprint.unitNames.length} 个单元挑战，可获得 ⭐ ${preview} 学分（每个单元 ${sprintUnitCreditOf(s)} 分）。`
               : '这些单元之前已领过学分，本次不重复发放。'}
             <br />
             注意：这不影响今天的任务与连续打卡，明天按遗忘规律该复习的词照常会出现。

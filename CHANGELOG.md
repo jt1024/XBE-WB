@@ -61,3 +61,20 @@
 - 本轮动作：CHANGELOG 追加本条 + 需求文档变更记录 19:37 行 → commit + tag `release-20261114-1937` + 推送 → 按新 HEAD 重新 `npm run build` → dist 静态托管发布（端口写死 3000、复用 appId、链接不变）→ 线上校验 `window.__BUILD__.commit` 与当前 HEAD 一致。
 - **不改变**：线上功能、词条数据、分享链接、云同步行为；第十四次 tag `release-20261114-1929` 仍指 `7f0d259`，作为阶段 4 第一批功能发布的回滚点保留。
 - **发布后不再 commit**，避免再次出现 HEAD 与线上构建清单不一致。
+
+## 2026-11-20 08:56 · 第十六次发布（release-20261120-0856）
+
+- **性质**：§9 第 21 项「积分体系优化」的**批次 0 + 批次 1** 上线（详见需求文档 §10.14）。批次 2（分龄）/ 批次 3（按正确率给分、每日上限等规则重构）**未动**。
+- **批次 0 · 修口径 + 补网**：
+  - `store.ts` 新增 `availableOf(s, kidId, excludeRedemptionId?)` 统一余额口径（`total - saved - 待审批兑换`，pending 可排除本笔、函数内不钳位）；`balanceOf.spendable = Math.max(0, availableOf(...))`。
+  - `ParentApp.decide()` 原先重实现了一遍 balanceOf（无 `Math.max` 钳位、直接 `ledger.push` 不走 `addCredits`，与 store 有口径漂移风险）→ 改为复用 `availableOf(d, r.kidId, r.id)` 复核余额、通过后走 `addCredits` 扣分。
+  - `completeTask` 的 `creditsEarnedHint` 回调签名从 `(n: number)` 改为 `(delta: number, dayTotal: number)`：旧版只回传 `log.creditsEarned`（**当天累计**），直接拿它弹「+N 学分」会把累计当本次增量显示错；现在回传本次增量与当天累计两个数。听写全对那笔 +3 仍在 `completeTask` 之外单独发，但已合并进同一条提示。
+- **批次 1 · 激励闭环**（零数据模型改动，只加两个可选 Settings 字段）：
+  - 孩子端完成任务弹紫色轻提示 `.earn-toast`「⭐ +N 学分 · 今日共 X 分」（顶部居中固定层、4 秒自动消失、**不弹 dialog**，不干扰冒烟对弹窗的断言）；翻卡/复习、跟读、听写三处完成点全部接入；听写全对 +3 合并进同一条 delta，不漏报也不弹两次。
+  - 家长「学分商店」底部新增「手动奖励 / 扣分」卡片：选孩子 / 分值 ±50（0 与超限拦截）/ **必填理由** / `window.confirm` 二次确认 / `reason` 前缀「家长奖励：」。卡片放在**页面末尾**（避免新增 input 打乱 `smoke.mjs` 用 `locator('input').nth(4/5)` 定位商品字段的索引），同时给商品名称、所需学分、奖励分值补 `aria-label`，把 `smoke.mjs` 改为语义定位。
+  - 学习报告 `KidReport` 标题行加 chip「今日 +X · 近7天 +Y 分」；`reportFor` 新增 `creditsToday` / `credits7`，读已有 `log.creditsEarned`。**口径边界**：这是「任务获得」，不含单元挑战 +10（不写 log）与家长手动奖励（写 ledger 不写 log）。
+  - `Settings` 新增可选字段 `streakDays` / `sprintUnitCredit`（默认 7 / 10，0 / 负数 / 缺省回落默认），派生 `streakDaysOf(s)` / `sprintUnitCreditOf(s)`；`completeTask` 的 `streak % 7`、`awardSprintCredits` 的固定 10、孩子端单元挑战全部展示文案同步改走派生值。**默认值一个没改**，故 6 个硬编码分值的既有冒烟脚本无需调整。
+- **已知同步边界**：新增 `Settings` 字段会被 `syncMerge` 字段级指纹自动覆盖，但旧快照无该字段指纹时退化为「以云端为准」；两台设备都改且值不同会弹「积分规则」冲突提示。因字段可选且有默认值兜底，影响可控。
+- **回归**：`smoke-unit.mjs` 扩断言约 20 项（availableOf 排除本笔 / 钳位一致、completeTask 幂等与 delta-dayTotal 自洽、可配字段回落与生效、awardSprintCredits 用可配学分且幂等）；新增 `smoke-credit.mjs` 浏览器接线冒烟 13 项（手动奖励写入 ledger / 理由必填拦截 / 可配字段 UI / 报告今日学分 / 孩子端轻提示文案）。`npm test` **33/33 全绿**、`tsc -b` 通过、`npm run build` 393.52 kB；学分商店 6 规则字段 + 底部奖励卡片、孩子端轻提示均截图目视验收通过。回归重绘的 9 张 `docs/shot-*.png` 随本次一并归档。
+- **发布方式**：沿用静态托管（`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`，`language=static`、`port:3000`、复用 appId、链接不变）；因 HEAD 变化重新构建，`window.__BUILD__.commit` 与本次提交一致。
+- **发布后不再 commit**，避免再次出现 HEAD 与线上构建清单不一致。

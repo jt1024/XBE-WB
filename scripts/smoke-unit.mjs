@@ -23,7 +23,10 @@ try {
 }
 
 const store = await import(pathToFileURL(bundle).href)
-const { normalizeAnswer, balanceOf, recordSprintExposure, ensureLog } = store
+const {
+  normalizeAnswer, balanceOf, availableOf, recordSprintExposure, ensureLog,
+  completeTask, streakDaysOf, sprintUnitCreditOf, awardSprintCredits,
+} = store
 
 const KID = 'k1'
 const mkProg = (itemId, dueAt, extra = {}) => ({
@@ -107,6 +110,57 @@ l5b.tasks = l5b.tasks.filter((t) => t.key === 'learn') // 模拟旧数据/旧计
 l5b.allDone = false
 ensureLog(s5b, k5, '2026-11-12') // 未开始 → 重建为完整三类
 check('B5 未开始当天：按最新计划重建为三类', l5b.tasks.length === 3)
+
+// ---- 批次0：availableOf 统一余额口径（decide 复用，排除本笔）----
+check('availableOf 无待审批：10', availableOf(baseState(), KID) === 10)
+s = baseState()
+s.redemptions = [
+  { id: 'r1', kidId: KID, productId: 'p', productName: 'x', cost: 4, ts: 3, status: 'pending' },
+  { id: 'r2', kidId: KID, productId: 'p', productName: 'y', cost: 3, ts: 4, status: 'pending' },
+]
+check('availableOf 两笔待审批：10-4-3=3', availableOf(s, KID) === 3)
+check('availableOf 排除本笔 r1：10-3=7（审批复核用）', availableOf(s, KID, 'r1') === 7)
+check('balanceOf.spendable 与 availableOf 钳位一致', balanceOf(s, KID).spendable === Math.max(0, availableOf(s, KID)))
+
+// ---- 批次0：completeTask 回调回传 (本次增量, 当天累计)，而非只有累计 ----
+const ctState = {
+  plans: [], redemptions: [],
+  ledger: [], logs: [],
+  settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
+}
+const ctKid = { id: KID, name: 't', avatar: 'x', pin: '1234' }
+const CT_DATE = '2026-11-13'
+ensureLog(ctState, ctKid, CT_DATE)
+const calls = []
+completeTask(ctState, ctKid, CT_DATE, 'learn', (delta, dayTotal) => calls.push({ delta, dayTotal }))
+check('completeTask 首任务：回调 delta=2（本次增量，非累计）', calls.length === 1 && calls[0].delta === 2)
+check('completeTask 首任务：dayTotal=2', calls[0].dayTotal === 2)
+completeTask(ctState, ctKid, CT_DATE, 'learn', (d, t) => calls.push({ delta: d, dayTotal: t }))
+check('completeTask 同任务重复完成：不再回调（幂等）', calls.length === 1)
+
+// 默认计划三类任务（learn/review/follow）：完成全部才触发「全部完成」+baseCredit
+completeTask(ctState, ctKid, CT_DATE, 'review', (delta, dayTotal) => calls.push({ delta, dayTotal }))
+check('completeTask 未完成全部：delta 仅 taskCredit=2', calls[calls.length - 1].delta === 2 && calls[calls.length - 1].dayTotal === 4)
+completeTask(ctState, ctKid, CT_DATE, 'follow', (delta, dayTotal) => calls.push({ delta, dayTotal }))
+const last = calls[calls.length - 1]
+check('completeTask 全部完成：delta=taskCredit+baseCredit=12', last.delta === 12)
+check('completeTask 全部完成：dayTotal=4+12=16', last.dayTotal === 16)
+check('completeTask 累计求和 = 最终 dayTotal（口径自洽）', calls.reduce((a, c) => a + c.delta, 0) === last.dayTotal)
+
+// ---- 批次1：连续周期 / 单元学分可配，默认值不动 ----
+check('streakDaysOf 缺省回落 7', streakDaysOf({ settings: {} }) === 7)
+check('streakDaysOf 配置生效', streakDaysOf({ settings: { streakDays: 3 } }) === 3)
+check('streakDaysOf 0 / 负数回落 7', streakDaysOf({ settings: { streakDays: 0 } }) === 7 && streakDaysOf({ settings: { streakDays: -2 } }) === 7)
+check('sprintUnitCreditOf 缺省回落 10', sprintUnitCreditOf({ settings: {} }) === 10)
+check('sprintUnitCreditOf 配置生效', sprintUnitCreditOf({ settings: { sprintUnitCredit: 15 } }) === 15)
+const spState = {
+  ledger: [], sprintRewards: [],
+  units: [{ id: 'u1', name: 'Unit 1' }], items: [{ id: 'i1', unitId: 'u1' }],
+  settings: { sprintUnitCredit: 15 },
+}
+const earned = awardSprintCredits(spState, { id: 'sp1', kidId: KID, textbookId: 'jkj-gz-g5a-en', unitNames: ['Unit 1'] })
+check('awardSprintCredits 用可配学分发分 =15', earned === 15 && spState.ledger[0].delta === 15)
+check('awardSprintCredits 幂等：同单元再发 =0', awardSprintCredits(spState, { id: 'sp1', kidId: KID, textbookId: 'jkj-gz-g5a-en', unitNames: ['Unit 1'] }) === 0)
 
 if (failed) {
   console.error(`smoke-unit 失败 ${failed} 项`)

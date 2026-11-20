@@ -380,15 +380,26 @@ export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
   return log
 }
 
+/**
+ * 统一可用额口径（批次0）：total - saved - 待审批兑换。
+ * excludeRedemptionId 用于审批时排除本笔自身，避免「本笔还没批就先占用自己」。
+ * 不在这里钳位——调用方 decide() 需要拿未钳位值与 cost 比较。
+ */
+export function availableOf(s: AppState, kidId: string, excludeRedemptionId?: string): number {
+  const entries = s.ledger.filter((e) => e.kidId === kidId)
+  const total = entries.reduce((a, e) => a + e.delta, 0)
+  const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
+  const pending = s.redemptions
+    .filter((r) => r.kidId === kidId && r.status === 'pending' && r.id !== excludeRedemptionId)
+    .reduce((a, r) => a + r.cost, 0)
+  return total - saved - pending
+}
+
 export function balanceOf(s: AppState, kidId: string): { total: number; saved: number; spendable: number } {
   const entries = s.ledger.filter((e) => e.kidId === kidId)
   const total = entries.reduce((a, e) => a + e.delta, 0)
   const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
-  // 待审批的兑换占用可用额，避免重复兑换 / 用储蓄罐里的分去兑换（储蓄罐穿透）
-  const pending = s.redemptions
-    .filter((r) => r.kidId === kidId && r.status === 'pending')
-    .reduce((a, r) => a + r.cost, 0)
-  return { total, saved, spendable: Math.max(0, total - saved - pending) }
+  return { total, saved, spendable: Math.max(0, availableOf(s, kidId)) }
 }
 
 export function addCredits(s: AppState, kidId: string, delta: number, reason: string, saved = false) {
@@ -612,12 +623,28 @@ export function recordFollow(s: AppState, kidId: string, date: string, entries: 
   return rec
 }
 
-export function completeTask(s: AppState, kid: Kid, date: string, key: TaskKey, creditsEarnedHint: (n: number) => void) {
+/** 连续打卡奖励周期：默认 7 天，旧数据 / 0 / 负数一律回落 7 */
+export function streakDaysOf(s: AppState): number {
+  const n = s.settings.streakDays
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 7
+}
+
+/**
+ * 完成一项今日任务并发分。
+ * 批次0 修口径：回调回传「本次增量 delta」与「当天累计 dayTotal」两个数——
+ * 旧版只回传 log.creditsEarned（当天累计），调用方拿它弹「+N 学分」会把累计当本次增量显示错。
+ * 注意：听写全对那笔由 KidApp 在 completeTask 之外单独发，不在这里的 delta 内（见 KidApp 提交点）。
+ */
+export function completeTask(
+  s: AppState, kid: Kid, date: string, key: TaskKey,
+  creditsEarnedHint: (delta: number, dayTotal: number) => void,
+) {
   const log = getLog(s, kid.id, date)
   if (!log) return
   const t = log.tasks.find((x) => x.key === key)
   if (!t || t.done) return
   t.done = true
+  const before = log.creditsEarned
   const taskCredit = s.settings.taskCredit
   addCredits(s, kid.id, taskCredit, `完成任务：${t.label}`)
   log.creditsEarned += taskCredit
@@ -626,12 +653,13 @@ export function completeTask(s: AppState, kid: Kid, date: string, key: TaskKey, 
     addCredits(s, kid.id, s.settings.baseCredit, '完成今日全部任务')
     log.creditsEarned += s.settings.baseCredit
     const streak = streakOf(s, kid.id)
-    if (streak > 0 && streak % 7 === 0) {
+    const cycle = streakDaysOf(s)
+    if (streak > 0 && streak % cycle === 0) {
       addCredits(s, kid.id, s.settings.streakBonus, `连续打卡 ${streak} 天奖励`)
       log.creditsEarned += s.settings.streakBonus
     }
   }
-  creditsEarnedHint(log.creditsEarned)
+  creditsEarnedHint(log.creditsEarned - before, log.creditsEarned)
 }
 
 /* ---------------- 报告统计 ---------------- */
@@ -721,8 +749,14 @@ export function removeSprint(s: AppState, id: string) {
 
 /* ---------------- 单元挑战学分（2026-11-09 19:46 拍板） ---------------- */
 
-/** 每完成一个单元的挑战发 10 学分；同一孩子 × 教材 × 单元只发一次，防止反复挑战刷分 */
+/** 单元挑战默认学分（旧数据 / 未配置时的兜底常量，保持导出兼容既有调用与脚本） */
 export const SPRINT_UNIT_CREDIT = 10
+
+/** 每完成一个单元挑战发的学分：家长可在「学分规则」里改，缺省 / 0 / 负数回落默认 10 */
+export function sprintUnitCreditOf(s: AppState): number {
+  const n = s.settings.sprintUnitCredit
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : SPRINT_UNIT_CREDIT
+}
 
 export function sprintRewardKey(kidId: string, textbookId: string, unitName: string): string {
   return `${kidId}|${textbookId}|${unitName}`
@@ -741,13 +775,14 @@ export function sprintRewardedUnits(s: AppState): string[] {
 export function awardSprintCredits(s: AppState, sp: UnitSprint): number {
   if (!Array.isArray(s.sprintRewards)) s.sprintRewards = []
   const book = textbookById(sp.textbookId)?.shortName ?? sp.textbookId
+  const perUnit = sprintUnitCreditOf(s)
   let earned = 0
   for (const u of sp.unitNames) {
     const key = sprintRewardKey(sp.kidId, sp.textbookId, u)
     if (s.sprintRewards.includes(key)) continue
     s.sprintRewards.push(key)
-    addCredits(s, sp.kidId, SPRINT_UNIT_CREDIT, `单元挑战：${book} · ${u}`)
-    earned += SPRINT_UNIT_CREDIT
+    addCredits(s, sp.kidId, perUnit, `单元挑战：${book} · ${u}`)
+    earned += perUnit
   }
   return earned
 }
@@ -768,6 +803,9 @@ export interface ReportStats {
   weakTop: { item: Item; wrong: number; lapses: number }[]
   streak: number
   learned7: number
+  /** 批次1：今日 / 近7天任务获得学分（读 log.creditsEarned；不含单元挑战与手动奖励这类不写 log 的分） */
+  creditsToday: number
+  credits7: number
 }
 
 export function reportFor(s: AppState, kidId: string, textbookId?: string): ReportStats {
@@ -814,6 +852,9 @@ export function reportFor(s: AppState, kidId: string, textbookId?: string): Repo
 
   const weekAgo = Date.now() - 7 * 864e5
   const learned7 = pros.filter((p) => p.lastAt >= weekAgo).length
+  // 批次1：按日期取 log.creditsEarned，days7 已是今天往前 7 天的完整日期序列，直接复用
+  const credits7 = days7.reduce((a, d) => a + (getLog(s, kidId, d.date)?.creditsEarned ?? 0), 0)
+  const creditsToday = getLog(s, kidId, fmtDate(new Date()))?.creditsEarned ?? 0
 
   return {
     kidId,
@@ -830,5 +871,7 @@ export function reportFor(s: AppState, kidId: string, textbookId?: string): Repo
     weakTop,
     streak: streakOf(s, kidId),
     learned7,
+    creditsToday,
+    credits7,
   }
 }

@@ -121,6 +121,15 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .howto-foot { text-align: right; margin-top: 6px; }
 .howto-foot button { padding: 2px 8px; font-size: 12px; }
 
+/* 批次1：完成任务后的学分轻提示（固定浮层，几秒后消失，不阻断操作） */
+.earn-toast {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
+  background: var(--purple); color: #fff; padding: 10px 20px; border-radius: 99px;
+  font-size: 15px; font-weight: 600; box-shadow: 0 6px 20px rgba(91, 75, 196, .3);
+  animation: earn-in .2s ease-out;
+}
+@keyframes earn-in { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
 .flash-wrap { text-align: center; padding: 10px 0; }
 .flash-card {
   border: 1px solid var(--line); border-radius: 20px; background: #fff;

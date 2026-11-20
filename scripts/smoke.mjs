@@ -58,8 +58,8 @@ try {
 
   // 5. 加一个兑换商品
   await page.getByRole('button', { name: '学分商店' }).click()
-  await page.locator('input').nth(4).fill('冰淇淋')
-  await page.locator('input').nth(5).fill('1')
+  await page.getByLabel('商品名称').fill('冰淇淋')
+  await page.getByLabel('商品所需学分').fill('1')
   await page.getByRole('button', { name: '添加', exact: true }).click()
   await page.getByText('冰淇淋').first().waitFor()
   log('商品上架通过')

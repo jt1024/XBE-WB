@@ -1,7 +1,7 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
 import { AppState, ItemType, Kid, Tier, FlashMode } from '../types'
-import { getState, subscribe, update, uid, balanceOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems } from '../store'
+import { getState, subscribe, update, uid, balanceOf, availableOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems, addCredits, streakDaysOf, sprintUnitCreditOf } from '../store'
 import type { LearningBackup } from '../store'
 import { KEY_LABEL } from '../syncMerge'
 import { parseCsv, SAMPLE_CSV } from '../csv'
@@ -812,9 +812,12 @@ function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?:
 
   return (
     <div className="card">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
+      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0 }}>{kid.avatar} {kid.name}</h2>
-        <span className="chip coral">🔥 连续 {r.streak} 天</span>
+        <div className="row" style={{ margin: 0, gap: 8, flexWrap: 'wrap' }}>
+          <span className="chip coral">🔥 连续 {r.streak} 天</span>
+          <span className="chip" title="任务获得，不含单元挑战 / 家长手动奖励">今日 +{r.creditsToday} · 近7天 +{r.credits7} 分</span>
+        </div>
       </div>
 
       <div className="kpi">
@@ -961,6 +964,24 @@ function ShopTab({ s }: { s: AppState }) {
   const [name, setName] = useState('')
   const [cost, setCost] = useState(20)
   const [tier, setTier] = useState<Tier>('instant')
+  // 批次1：家长手动奖励 / 扣分（选孩子、分值、必填理由、二次确认）
+  const [rewardKid, setRewardKid] = useState('')
+  const [rewardDelta, setRewardDelta] = useState(5)
+  const [rewardReason, setRewardReason] = useState('')
+  const [rewardMsg, setRewardMsg] = useState('')
+  const giveReward = () => {
+    if (!rewardKid || !Number.isFinite(rewardDelta) || rewardDelta === 0) {
+      setRewardMsg('请选择孩子，并填写非 0 的分值。'); return
+    }
+    if (Math.abs(rewardDelta) > 50) { setRewardMsg('单次奖励 / 扣分不能超过 50 分。'); return }
+    const reason = rewardReason.trim()
+    if (!reason) { setRewardMsg('请填写理由，孩子会在流水里看到。'); return }
+    const kid = s.kids.find((k) => k.id === rewardKid)
+    if (!kid || !window.confirm(`给 ${kid.name} ${rewardDelta > 0 ? '+' : ''}${rewardDelta} 学分？理由：${reason}`)) return
+    update((d) => addCredits(d, rewardKid, Math.floor(rewardDelta), `家长奖励：${reason}`))
+    setRewardMsg(`已${rewardDelta > 0 ? '奖励' : '扣除'} ${kid.name} ${Math.abs(Math.floor(rewardDelta))} 学分。`)
+    setRewardReason('')
+  }
   return (
     <div>
       <div className="card">
@@ -968,15 +989,20 @@ function ShopTab({ s }: { s: AppState }) {
         <div className="grid4">
           <NumField label="完成单项任务" value={s.settings.taskCredit} onChange={(v) => update((d) => { d.settings.taskCredit = v })} />
           <NumField label="完成全部任务" value={s.settings.baseCredit} onChange={(v) => update((d) => { d.settings.baseCredit = v })} />
-          <NumField label="连续 7 天奖励" value={s.settings.streakBonus} onChange={(v) => update((d) => { d.settings.streakBonus = v })} />
+          <NumField label={`连续 ${streakDaysOf(s)} 天奖励`} value={s.settings.streakBonus} onChange={(v) => update((d) => { d.settings.streakBonus = v })} />
           <NumField label="听写全对奖励" value={s.settings.dictationBonus} onChange={(v) => update((d) => { d.settings.dictationBonus = v })} />
+          <NumField label="打卡奖励周期（天）" value={streakDaysOf(s)} onChange={(v) => update((d) => { d.settings.streakDays = v > 0 ? v : 7 })} />
+          <NumField label="每个单元挑战学分" value={sprintUnitCreditOf(s)} onChange={(v) => update((d) => { d.settings.sprintUnitCredit = v > 0 ? v : 10 })} />
         </div>
+        <p className="muted" style={{ marginTop: 8 }}>
+          周期 / 单元学分留空或填 0 会按默认 7 天 / 10 分处理。修改只影响以后发放的学分，不追溯重算历史流水。
+        </p>
       </div>
       <div className="card">
         <h2>兑换商品</h2>
         <div className="grid4">
-          <div><label>名称</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
-          <div><label>所需学分</label><input type="number" min={1} value={cost} onChange={(e) => setCost(Number(e.target.value))} /></div>
+          <div><label>名称</label><input aria-label="商品名称" value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div><label>所需学分</label><input aria-label="商品所需学分" type="number" min={1} value={cost} onChange={(e) => setCost(Number(e.target.value))} /></div>
           <div>
             <label>层级</label>
             <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
@@ -1046,6 +1072,22 @@ function ShopTab({ s }: { s: AppState }) {
           </tbody>
         </table>
       </div>
+      <div className="card">
+        <h2>手动奖励 / 扣分</h2>
+        <div className="grid4">
+          <div>
+            <label>孩子</label>
+            <select value={rewardKid} aria-label="奖励对象" onChange={(e) => setRewardKid(e.target.value)}>
+              <option value="">请选择</option>
+              {s.kids.map((k) => <option key={k.id} value={k.id}>{k.avatar} {k.name}</option>)}
+            </select>
+          </div>
+          <div><label>分值（负数扣分）</label><input aria-label="奖励分值" type="number" min={-50} max={50} value={rewardDelta} onChange={(e) => setRewardDelta(Number(e.target.value))} /></div>
+          <div><label>理由（必填，±50 内）</label><input value={rewardReason} placeholder="如：主动帮忙做家务" onChange={(e) => setRewardReason(e.target.value)} /></div>
+          <div style={{ alignSelf: 'end' }}><button className="primary" style={{ width: '100%' }} onClick={giveReward}>确认发放</button></div>
+        </div>
+        {rewardMsg && <p className="muted" style={{ marginTop: 8 }}>{rewardMsg}</p>}
+      </div>
     </div>
   )
 }
@@ -1062,21 +1104,15 @@ function ApproveTab({ s }: { s: AppState }) {
         r.status = 'rejected'
         return
       }
-      // 审批时复核余额：可用额需扣除其它待审批兑换（本笔自身不计入），避免透支
-      const entries = d.ledger.filter((e) => e.kidId === r.kidId)
-      const total = entries.reduce((a, e) => a + e.delta, 0)
-      const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
-      const otherPending = d.redemptions
-        .filter((x) => x.kidId === r.kidId && x.status === 'pending' && x.id !== r.id)
-        .reduce((a, x) => a + x.cost, 0)
-      const avail = total - saved - otherPending
+      // 审批时复核余额：走统一口径 availableOf（排除本笔自身），避免与 balanceOf 漂移
+      const avail = availableOf(d, r.kidId, r.id)
       if (avail < r.cost) {
         r.status = 'rejected'
         r.note = '余额不足（可能已转入储蓄罐），已自动拒绝'
         return
       }
       r.status = 'approved'
-      d.ledger.push({ id: uid(), kidId: r.kidId, ts: Date.now(), delta: -r.cost, reason: `兑换：${r.productName}` })
+      addCredits(d, r.kidId, -r.cost, `兑换：${r.productName}`)
       const p = d.products.find((x) => x.id === r.productId)
       if (p) p.stock = Math.max(0, p.stock - 1)
     })

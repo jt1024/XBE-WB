@@ -229,6 +229,10 @@ export interface Settings {
   taskCredit: number
   streakBonus: number
   dictationBonus: number
+  /** 连续打卡奖励的天数周期，默认 7；0 / 缺省视为 7（旧数据兼容） */
+  streakDays?: number
+  /** 每完成一个单元挑战发的学分，默认 10；0 / 缺省视为 10（旧数据兼容） */
+  sprintUnitCredit?: number
 }
 
 export interface AppState {
