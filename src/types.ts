@@ -23,6 +23,18 @@ export interface Kid {
   activeTextbookId?: string
   /** 孩子端当前限定学习的单元（登记表里的单元名，如 'Unit 1'）；空 / 未设 = 整本教材 */
   activeUnit?: string
+  /**
+   * 分龄开关（积分体系 C2）：答错是否扣能力星 ⭐。
+   * 老大（五年级）开、老二（幼儿园）关——幼儿答错扣分容易挫败。
+   * 缺省 = false（禁用），旧数据零迁移；家长在「家庭设置 → 家庭成员」里按孩子设。
+   */
+  abilityPenalty?: boolean
+  /**
+   * 分龄开关（积分体系 C2）：是否计入连续打卡。
+   * 方案 §4：老二「一天一小步就够」，不做长周期承诺 → 家长可关；缺省 = true。
+   * 关闭后 streakOf 返回 0：报告不显示连续天数，也不发周期奖励。
+   */
+  streakEnabled?: boolean
 }
 
 export interface Unit {
@@ -71,6 +83,11 @@ export interface UnitSprint {
   typeFilter: ItemType[]
   /** 已过关的条目 id，用于中途退出后续接 */
   doneItemIds: string[]
+  /**
+   * C2：答错 / 再看看的条目 id（含中途退出前的记录），用于结算「满分才发能力星」。
+   * 学习域 sprints 按 id 行键整键哈希，新字段自动进哈希，无需登记行指纹。
+   */
+  wrongItemIds?: string[]
   createdAt: number
   finishedAt?: number
 }
@@ -97,7 +114,15 @@ export interface DailyLog {
   date: string
   tasks: DayTask[]
   creditsEarned: number
+  /** 旧口径：当日全部任务完成 */
   allDone: boolean
+  /**
+   * C2 新口径：当日「任一任务完成」即算达成（Duolingo 2023 解耦）。
+   * 缺省回退 allDone → 旧数据（只有 allDone）连续打卡口径不变，不追溯重算。
+   */
+  achieved?: boolean
+  /** 当日请假日（家长标记）：不打断连续打卡，不惩罚；缺省 false */
+  dayOff?: boolean
 }
 
 export interface ItemProgress {
@@ -234,6 +259,19 @@ export interface LearningNote {
   deleted?: boolean
 }
 
+/**
+ * C3：家庭共同目标（周线）。家长设「本周全家一起做到什么」，孩子端只读看进度。
+ * 达成后由家长线下兑现约定，不从商城扣分——避免「奖励变交易」（方案 §2.7）。
+ * 不按孩子分别设：目标是全家共享的一份，不分高下。
+ */
+export interface FamilyGoal {
+  /** days=全家本周达成天数；words=全家本周新学词数；stars=全家本周能力星 */
+  kind: 'days' | 'words' | 'stars'
+  target: number
+  /** 达成后的现实约定，如「一起去动物园」 */
+  reward: string
+}
+
 export interface Settings {
   baseCredit: number
   taskCredit: number
@@ -243,6 +281,8 @@ export interface Settings {
   streakDays?: number
   /** 每完成一个单元挑战发的学分，默认 10；0 / 缺省视为 10（旧数据兼容） */
   sprintUnitCredit?: number
+  /** C3：本周全家共同目标；缺省 = 不显示 */
+  familyGoal?: FamilyGoal
 }
 
 export interface AppState {
@@ -263,6 +303,17 @@ export interface AppState {
   sprints: UnitSprint[]
   /** 单元挑战已发学分的单元键 `kidId|textbookId|unitName`；可选字段，旧数据 / 云端缺字段按空数组处理 */
   sprintRewards?: string[]
+  /**
+   * C2：已经按「满分」发过能力星的单元键 `kidId|textbookId|unitName`。
+   * 与成就币的 sprintRewards 分开记账：币按完成发、星按满分发，互不占用幂等键。
+   * 学习域按 id 行键整键哈希，无需登记行指纹。
+   */
+  sprintStarRewards?: string[]
+  /**
+   * C2：家长标记的请假日 `kidId|YYYY-MM-DD`。当天不打断连续打卡、不倒扣。
+   * 学习域字符串集合，走 LEARNING_KEYS 的行级并集（identical string row）。
+   */
+  daysOff?: string[]
   /**
    * 删除墓碑：被删除内容行的业务主键集合（如 `items|雅思1 · Unit 1|apple|official`）。
    * 跨设备同步、取双方并集、永不复活——根除「旧设备回传删除前整包把已删词条复活」的数据丢失。

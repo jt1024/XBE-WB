@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
-import { AppState, DayTask, DictationEntry, FlashMode, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, UnitSprint } from '../types'
+import { AppState, DayTask, DictationEntry, FlashMode, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, Tier, UnitSprint } from '../types'
 import {
   getState, subscribe, update, uid, today, ensureLog, balanceOf, streakOf, getLog, dueCount,
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
   recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
   itemsForUnits, recordSprintExposure, upsertSprint, removeSprint,
   sprintUnitCreditOf, sprintRewardKey, sprintRewardedUnits, awardSprintCredits,
+  rewardReviewStar, rewardFollowStar, setDayOff, isDayOff,
+  creditBreakdown, abilityLevelOf, ABILITY_LEVELS,
 } from '../store'
+import { weekLedger, heartShare } from '../creditsView'
 import type { AnswerKind } from '../store'
 import { PronounceRow, speak, sleep, stopSpeaking, loadVoices, useRecorder } from './speech'
 import { evaluateSpeech, IseConfig, IseResult } from '../ise'
@@ -23,6 +26,12 @@ export function useAppState(): AppState {
 }
 
 const TIER_LABEL = { instant: '即时', privilege: '特权', big: '大件' } as const
+/** C3：三层货架的定位说明，孩子端也能看懂「为什么要等审批」 */
+const TIER_HINT: Record<Tier, string> = {
+  instant: '小确幸 · 马上就能用',
+  privilege: '换个规则 · 家长批准后生效',
+  big: '真实世界的小约定 · 和家长一起兑现',
+}
 const TASK_ICON: Record<TaskKey, string> = { learn: '📖', review: '🔁', dictation: '✍️', follow: '🎤' }
 
 /**
@@ -200,7 +209,8 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <h2>今天要做的事</h2>
               <div>
-                {streak > 0 && <span className="flame">🔥 连续 {streak} 天</span>}
+                {isDayOff(s, kid.id, date) && <span className="chip" title="家长标记请假：今天不打断连续打卡">🌴 今天请假</span>}
+                {streak > 0 && <span className="flame" style={{ marginLeft: 8 }}>🔥 连续 {streak} 天</span>}
                 <span className="chip" style={{ marginLeft: 8 }}>⭐ {balance.spendable} 分</span>
                 <button
                   type="button"
@@ -275,7 +285,14 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
           kidId={kid.id}
           items={session.items}
           mode={kid.flashMode ?? 'en2zh'}
-          onFinish={(items, known) => {
+          onFinish={(items, known, settled) => {
+            update((d) => {
+              const k = d.kids.find((x) => x.id === kid.id)!
+              // C2：能力星只从「复习」发；学新词不算掌握证据。按最终作答统一结算，改答案不重复计。
+              if (session.key === 'review') {
+                for (const a of settled) rewardReviewStar(d, k, a.itemId, a.kind, a.dueAt)
+              }
+            })
             markDone(session.key)
             setSession(null)
             window.alert(`完成！本次认识 ${known}/${items.length} 个 🎉`)
@@ -295,6 +312,8 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
               const k = d.kids.find((x) => x.id === kid.id)!
               ensureLog(d, k, date)
               recordFollow(d, k.id, date, entries)
+              // C2：跟读达标（评测 ≥80 / 无评测时自评「很好」）发能力星 ⭐
+              for (const e of entries) rewardFollowStar(d, k.id, e.itemId, e)
               completeTask(d, k, date, 'follow', showEarn)
             })
             setSession(null)
@@ -535,7 +554,12 @@ function SprintSession({
 
   const answer = (kind: AnswerKind) => {
     if (!cur || sprint.doneItemIds.includes(cur.id)) return
-    const next: UnitSprint = { ...sprint, doneItemIds: [...new Set([...sprint.doneItemIds, cur.id])] }
+    const next: UnitSprint = {
+      ...sprint,
+      doneItemIds: [...new Set([...sprint.doneItemIds, cur.id])],
+      // C2：记下「再看看 / 答错」的条目，结算时据此判定是否有资格拿满分能力星
+      ...(kind === 'known' ? {} : { wrongItemIds: [...new Set([...(sprint.wrongItemIds ?? []), cur.id])] }),
+    }
     update((d) => {
       recordSprintExposure(d, kid.id, cur.id, kind)
       upsertSprint(d, next)
@@ -656,7 +680,8 @@ function FlashSession({
   items: Item[]
   /** 家长设置、只读传入；孩子端没有切换入口 */
   mode: FlashMode
-  onFinish: (items: Item[], knownCount: number) => void
+  /** answers：本次会话每张卡的最终作答，供 C2 在结算时统一发能力星（改答案不重复计） */
+  onFinish: (items: Item[], knownCount: number, answers: Array<{ itemId: string; kind: AnswerKind; dueAt?: number }>) => void
   onClose: () => void
 }) {
   const [idx, setIdx] = useState(0)
@@ -715,6 +740,7 @@ function FlashSession({
 
   if (finished) {
     const skipped = items.length - answers.size
+    const settled = [...answers.entries()].map(([itemId, a]) => ({ itemId, kind: a.kind, dueAt: a.before?.dueAt }))
     return (
       <div className="overlay">
         <div className="modal flash-wrap">
@@ -726,7 +752,7 @@ function FlashSession({
           </p>
           <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
             <button className="ghost" onClick={() => setIdx(Math.max(0, items.length - 1))}>← 上一张回看</button>
-            <button className="primary" onClick={() => onFinish(items, knownCount)}>领取学分 ✓</button>
+            <button className="primary" onClick={() => onFinish(items, knownCount, settled)}>领取学分 ✓</button>
           </div>
         </div>
       </div>
@@ -1266,6 +1292,13 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
   const b = balanceOf(s, kid.id)
   const [amount, setAmount] = useState(10)
   const myRedemptions = s.redemptions.filter((r) => r.kidId === kid.id).slice(-8).reverse()
+  // C3 HUD：三本账分账 + 等级环 + 本周收支（只读派生，不新增持久化字段）
+  const books = creditBreakdown(s, kid.id)
+  const stars = Math.max(0, books.ability)
+  const lv = abilityLevelOf(stars)
+  const nextName = ABILITY_LEVELS.find((x) => x.level === lv.level + 1)?.name
+  const wk = weekLedger(s, kid.id)
+  const ringPct = Math.round(lv.progress * 100)
 
   const doSave = (sign: 1 | -1) => {
     const v = Math.max(1, Math.round(amount) || 0)
@@ -1298,6 +1331,31 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
   return (
     <div>
       <div className="card">
+        <div className="hud">
+          <div
+            className="hud-ring"
+            style={{ background: `conic-gradient(var(--purple) ${ringPct}%, var(--purple-lt) 0)` }}
+            title={`能力星 ${stars} · ${lv.name}`}
+          >
+            <div className="hud-ring-in"><b>{lv.level}</b><span>级</span></div>
+          </div>
+          <div className="hud-main">
+            <b className="hud-title">{lv.name} · ⭐ {stars} 能力星</b>
+            <div className="muted" style={{ fontSize: 12 }}>
+              {nextName ? `距「${nextName}」还差 ${Math.max(0, (lv.next ?? 0) - stars)} 星 · 只升不降` : '已达最高等级 · 只升不降'}
+            </div>
+            <div className="hud-books">
+              <span className="hud-book ability">⭐ {books.ability}</span>
+              <span className="hud-book coin">🪙 {books.coin}</span>
+              <span className="hud-book heart">💛 {books.heart}</span>
+            </div>
+          </div>
+        </div>
+        <div className="week-ledger">
+          <span>本周获得 <b>+{wk.earnedTotal}</b></span>
+          <span>本周消费 <b>{wk.spentTotal}</b></span>
+          <span className="muted">⭐ 能力星不可花</span>
+        </div>
         <div className="pig">
           <div className="cell">
             <div className="num">{b.spendable}</div>
@@ -1325,27 +1383,41 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
 
       <div className="card">
         <h2>🎁 兑换商店</h2>
-        <div className="grid2">
-          {s.products.filter((p) => p.active).map((p) => (
-            <div key={p.id} className="card" style={{ margin: 0 }}>
-              <b>{p.name}</b>
-              <div className="muted">{TIER_LABEL[p.tier as keyof typeof TIER_LABEL]} · {p.cost} 学分</div>
-              <div style={{ marginTop: 8 }}>
-                <button
-                  className={b.total >= p.cost ? 'primary' : ''}
-                  disabled={b.total < p.cost}
-                  style={{ width: '100%' }}
-                  onClick={() => redeem(p)}
-                >
-                  {b.total >= p.cost ? '申请兑换' : `还差 ${p.cost - b.total} 分`}
-                </button>
+        <p className="muted" style={{ fontSize: 12, margin: '2px 0 10px' }}>
+          只有 🪙 成就币和 💛 心意分能换东西；⭐ 能力星是「我学会了」的证明，不能花。
+        </p>
+        {(['instant', 'privilege', 'big'] as Tier[]).map((tier) => {
+          const list = s.products.filter((p) => p.active && p.stock > 0 && p.tier === tier)
+          if (list.length === 0) return null
+          return (
+            <div key={tier} className="shop-section">
+              <div className="shop-tier-head">
+                <b>{TIER_LABEL[tier]}层</b><span className="muted">{TIER_HINT[tier]}</span>
+              </div>
+              <div className="grid2">
+                {list.map((p) => (
+                  <div key={p.id} className="card" style={{ margin: 0 }}>
+                    <b>{p.name}</b>
+                    <div className="muted">{p.cost} 学分 · 库存 {p.stock}</div>
+                    <div style={{ marginTop: 8 }}>
+                      <button
+                        className={b.spendable >= p.cost ? 'primary' : ''}
+                        disabled={b.spendable < p.cost}
+                        style={{ width: '100%' }}
+                        onClick={() => redeem(p)}
+                      >
+                        {b.spendable >= p.cost ? '申请兑换' : `还差 ${p.cost - b.spendable} 分`}
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-          ))}
-          {s.products.filter((p) => p.active).length === 0 && (
-            <div className="empty">商店暂时空着，等家长上架好东西～</div>
-          )}
-        </div>
+          )
+        })}
+        {s.products.filter((p) => p.active && p.stock > 0).length === 0 && (
+          <div className="empty">商店暂时空着，等家长上架好东西～</div>
+        )}
       </div>
 
       <div className="card">

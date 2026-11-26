@@ -41,8 +41,21 @@ try {
     cwd: path.join(dir, '..'), stdio: 'pipe',
   })
   const m = await import('file://' + tmp)
-  const { mergeStates, hashState, hashContentRows, contentRowKey } = m
+  const { mergeStates, hashState, hashContentRows, contentRowKey, hashOf } = m
   const snap = (s) => ({ hashes: hashState(s), rows: hashContentRows(s) })
+
+  // ---- 0. C2 分龄开关必须登记 kids 行指纹，否则家长改档同步不到孩子设备 ----
+  {
+    const b = base()
+    const local = clone(b)
+    local.kids[0].abilityPenalty = true
+    local.kids[0].streakEnabled = false
+    const key = hashOf(contentRowKey('kids', b.kids[0], b))
+    ok(
+      hashContentRows(b).kids[key] !== hashContentRows(local).kids[key],
+      'C2 kids 行指纹登记 abilityPenalty / streakEnabled（家长改档可同步）',
+    )
+  }
 
   // ---- 1. 两台设备分别导入同一册：随机 id 不同，但业务键相同，不能复制成两套 ----
   {

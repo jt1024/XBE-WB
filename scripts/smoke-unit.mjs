@@ -7,6 +7,7 @@ import { join } from 'node:path'
 const dir = join(fileURLToPath(import.meta.url), '..')
 const root = join(dir, '..')
 const bundle = join(dir, '.tmp-store-bundle.mjs')
+const viewBundle = join(dir, '.tmp-view-bundle.mjs')
 
 try {
   await build({
@@ -17,16 +18,27 @@ try {
     outfile: bundle,
     logLevel: 'error',
   })
+  await build({
+    entryPoints: [join(root, 'src', 'creditsView.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: viewBundle,
+    logLevel: 'error',
+  })
 } catch (e) {
-  console.error('esbuild 打包 store.ts 失败:', e?.message ?? e)
+  console.error('esbuild 打包纯函数模块失败:', e?.message ?? e)
   process.exit(1)
 }
 
 const store = await import(pathToFileURL(bundle).href)
+const view = await import(pathToFileURL(viewBundle).href)
 const {
   normalizeAnswer, balanceOf, availableOf, recordSprintExposure, ensureLog,
   completeTask, streakDaysOf, sprintUnitCreditOf, awardSprintCredits,
   kindOf, creditBreakdown, addCredits, abilityLevelOf, ABILITY_LEVELS, HEART_VALUES, HEART_WEEKLY_CAP,
+  ABILITY_REWARD, abilityPenaltyToday, rewardReviewStar, rewardFollowStar, heartWeeklyUsed, heartGrantError,
+  dayOffKey, isDayOff, setDayOff, streakOf, FULL_ATTENDANCE_BONUS,
 } = store
 
 const KID = 'k1'
@@ -139,14 +151,16 @@ check('completeTask 首任务：dayTotal=2', calls[0].dayTotal === 2)
 completeTask(ctState, ctKid, CT_DATE, 'learn', (d, t) => calls.push({ delta: d, dayTotal: t }))
 check('completeTask 同任务重复完成：不再回调（幂等）', calls.length === 1)
 
-// 默认计划三类任务（learn/review/follow）：完成全部才触发「全部完成」+baseCredit
+// 默认计划三类任务（learn/review/follow）：C2 起「任一任务完成即当日达成」，全部完成再给 baseCredit + 今日全勤 +3
 completeTask(ctState, ctKid, CT_DATE, 'review', (delta, dayTotal) => calls.push({ delta, dayTotal }))
 check('completeTask 未完成全部：delta 仅 taskCredit=2', calls[calls.length - 1].delta === 2 && calls[calls.length - 1].dayTotal === 4)
 completeTask(ctState, ctKid, CT_DATE, 'follow', (delta, dayTotal) => calls.push({ delta, dayTotal }))
 const last = calls[calls.length - 1]
-check('completeTask 全部完成：delta=taskCredit+baseCredit=12', last.delta === 12)
-check('completeTask 全部完成：dayTotal=4+12=16', last.dayTotal === 16)
+const fullDelta = 2 + ctState.settings.baseCredit + FULL_ATTENDANCE_BONUS
+check(`completeTask 全部完成：delta=taskCredit+baseCredit+全勤=${fullDelta}`, last.delta === fullDelta)
+check(`completeTask 全部完成：dayTotal=4+${fullDelta}=${4 + fullDelta}`, last.dayTotal === 4 + fullDelta)
 check('completeTask 累计求和 = 最终 dayTotal（口径自洽）', calls.reduce((a, c) => a + c.delta, 0) === last.dayTotal)
+check('C2 今日达成 achieved=true（任一任务完成口径）', ctState.logs[0].achieved === true)
 
 // ---- 批次1：连续周期 / 单元学分可配，默认值不动 ----
 check('streakDaysOf 缺省回落 7', streakDaysOf({ settings: {} }) === 7)
@@ -195,6 +209,108 @@ check('C1 等级负分按 0 不降级', abilityLevelOf(-5).level === 1)
 check('C1 等级进度 50 星在 L3 起点', abilityLevelOf(50).level === 3 && abilityLevelOf(50).progress === 0)
 check('C1 心意分面值枚举含 1/3/5/10/-5', HEART_VALUES.join(',') === '1,3,5,10,-5')
 check('C1 心意分周上限 30', HEART_WEEKLY_CAP === 30)
+
+// ---- C2 规则层：能力星发放点 / 分龄开关 / 每日扣分封顶 ----
+const c2s = () => ({ ledger: [], redemptions: [], settings: { taskCredit: 2, streakBonus: 5 } })
+const elder = { id: KID, name: '老大', abilityPenalty: true }
+const little = { id: 'k2', name: '老二' } // 缺省 = 不扣
+const DUE = Date.now() - day
+const FUTURE = Date.now() + 5 * day
+
+let r = rewardReviewStar(c2s(), elder, 'i1', 'known', DUE)
+check('C2 复习到期答对 +1 ⭐', r === 1)
+r = rewardReviewStar({ ledger: [], redemptions: [] }, elder, 'i2', 'known', FUTURE)
+check('C2 未到期答对不发星（防提前刷）', r === 0)
+r = rewardReviewStar({ ledger: [], redemptions: [] }, little, 'i3', 'wrong', DUE)
+check('C2 老二答错不扣星（缺省禁用）', r === 0)
+
+// 老大答错：单条 −1，每日累计封顶 −5，且不低于该单元起点（这里验证日封顶）
+const penaltyState = c2s()
+let penaltySum = 0
+for (let i = 0; i < 8; i++) penaltySum += rewardReviewStar(penaltyState, elder, `w${i}`, 'wrong', DUE)
+check('C2 老大答错逐次 −1、当日累计封顶 −5', penaltySum === -5 && abilityPenaltyToday(penaltyState, KID) === 5)
+check('C2 能力星为负不做余额钳位（真实信号）', creditBreakdown(penaltyState, KID).ability === -5)
+check('C2 能力星不可消费（负星不减额）', availableOf({ ...penaltyState, ledger: penaltyState.ledger }, KID) === 0)
+
+const followState = c2s()
+check('C2 跟读评测 ≥80 发 +2 ⭐', rewardFollowStar(followState, KID, 'f1', { itemId: 'f1', selfScore: 2, score: 82 }) === 2)
+check('C2 跟读评测 <80 不发星', rewardFollowStar(followState, KID, 'f2', { itemId: 'f2', selfScore: 3, score: 60 }) === 0)
+check('C2 无评测分自评「很好」=3 发 +2 ⭐', rewardFollowStar(followState, KID, 'f3', { itemId: 'f3', selfScore: 3 }) === 2)
+
+// 心意分面值枚举 + 周上限（自然周）
+const heartState = c2s()
+addCredits(heartState, KID, 10, '奖励1', false, 'heart')
+addCredits(heartState, KID, 10, '奖励2', false, 'heart')
+addCredits(heartState, KID, 10, '奖励3', false, 'heart')
+check('C2 心意分本周累计 =30', heartWeeklyUsed(heartState, KID) === 30)
+check('C2 面值 8 不在枚举 → 拒绝', heartGrantError(heartState, KID, 8) !== null)
+check('C2 本周已满 30 → +10 被拒', heartGrantError(heartState, KID, 10) !== null)
+check('C2 −5 扣分不受周上限限制', heartGrantError(heartState, KID, -5) === null)
+const freshHeart = c2s()
+check('C2 本周未满：+10 通过', heartGrantError(freshHeart, KID, 10) === null)
+
+// 请假日键：跨日不打断由 streakOf 覆盖（日历依赖真实日期，这里只验集合操作）
+const offState = c2s()
+setDayOff(offState, KID, '2026-11-26', true)
+check('C2 请假日写入并按 kid|date 隔离', isDayOff(offState, KID, '2026-11-26') && !isDayOff(offState, 'k2', '2026-11-26'))
+check('C2 请假键格式 kidId|date', (offState.daysOff ?? [])[0] === dayOffKey(KID, '2026-11-26'))
+setDayOff(offState, KID, '2026-11-26', false)
+check('C2 取消请假后可恢复', !isDayOff(offState, KID, '2026-11-26'))
+check('C2 关闭 streakEnabled 的孩子不计连续打卡', streakOf({ kids: [{ id: KID, streakEnabled: false }], logs: [], daysOff: [] }, KID) === 0)
+
+// ---- C3 呈现层：三本账周账本 / 通胀占比 / 建议价 / 派生徽章 / 家庭目标 ----
+const {
+  weekLedger, heartShare, priceSuggestion, badgesOf, abilityByUnit,
+  familyGoalProgress, GOAL_KIND_LABEL,
+} = view
+const now = new Date()
+const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+const c3s = {
+  ledger: [], redemptions: [], daysOff: [],
+  progress: [{ kidId: KID, itemId: 'i1', seen: 3, known: 2, wrong: 0, weak: false, lastAt: now.getTime(), reps: 2 }],
+  logs: [{ kidId: KID, date: todayStr, tasks: [], creditsEarned: 0, allDone: true, achieved: true }],
+  sprints: [{ kidId: KID, finishedAt: now.getTime() }],
+  sprintStarRewards: [`${KID}|jkj-gz-g5a-en|Unit 1`],
+  dictations: [], follows: [],
+  units: [{ id: 'u1', name: 'Unit 1' }],
+  items: [{ id: 'i1', unitId: 'u1' }],
+  settings: { taskCredit: 2, baseCredit: 10, streakBonus: 5 },
+  kids: [{ id: KID }],
+}
+addCredits(c3s, KID, 5, '存入储蓄', true)
+check('C3 储蓄罐内部搬移不计入本周收支', weekLedger(c3s, KID).earnedTotal === 0 && weekLedger(c3s, KID).spentTotal === 0)
+addCredits(c3s, KID, 10, '任务')
+addCredits(c3s, KID, -3, '兑换')
+addCredits(c3s, KID, 4, '家长奖励', false, 'heart')
+addCredits(c3s, KID, -2, '复习答错：i1', false, 'ability')
+addCredits(c3s, KID, 1, '复习掌握：i1', false, 'ability')
+const w = weekLedger(c3s, KID)
+check('C3 本周收入含能力星 =15（分账 coin10 / heart4 / ability1）', w.earnedTotal === 15 && w.earned.coin === 10 && w.earned.heart === 4 && w.earned.ability === 1)
+check('C3 本周消费不含能力星扣分 =3', w.spentTotal === 3 && w.spent.ability === 2)
+check('C3 心意分占比排除能力星与储蓄 =4/14', Math.abs(heartShare(c3s, KID) - 4 / 14) < 1e-9)
+const bigPrice = priceSuggestion(c3s, KID, 'big')
+check('C3 大件建议价钳在 150–500 且为 5 的倍数', bigPrice.mid >= 150 && bigPrice.mid <= 500 && bigPrice.mid % 5 === 0)
+check('C3 即时小确幸建议价钳在 5–20', priceSuggestion(c3s, KID, 'instant').mid >= 5 && priceSuggestion(c3s, KID, 'instant').mid <= 20)
+const badges = badgesOf(c3s, KID).map((b) => b.id)
+check('C3 徽章从现有数据派生（首词 / 复习 / 满分单元）', ['first', 'review', 'perfect'].every((id) => badges.includes(id)))
+check('C3 未达成徽章不出现（听写十全）', !badges.includes('dict10'))
+const rows = abilityByUnit(c3s, KID)
+check('C3 能力星按单元聚合（含扣分）', rows.length === 1 && rows[0].unit === 'Unit 1' && rows[0].stars === -1 && rows[0].count === 2)
+const prefixedUnits = {
+  ...c3s,
+  units: [{ id: 'u1', name: 'jkj-gz-g5a-en · Unit 1' }],
+  ledger: [
+    { kidId: KID, ts: now.getTime(), delta: 5, reason: '单元挑战：五上 · Unit 1', kind: 'ability' },
+    { kidId: KID, ts: now.getTime(), delta: 1, reason: '复习掌握：i1', kind: 'ability' },
+  ],
+}
+const mergedRows = abilityByUnit(prefixedUnits, KID)
+check('C3 单元挑战短名与复习完整名合并同一单元', mergedRows.length === 1 && mergedRows[0].unit === 'jkj-gz-g5a-en · Unit 1' && mergedRows[0].stars === 6)
+check('C3 家庭目标标签三种类型齐全', GOAL_KIND_LABEL.days === '全家本周学习天数')
+check('C3 家庭目标 days 本周进度 =1', familyGoalProgress(c3s, { kind: 'days', target: 5, reward: '出游' }).current === 1)
+check('C3 家庭目标 words 本周进度 =1', familyGoalProgress(c3s, { kind: 'words', target: 5, reward: '' }).current === 1)
+check('C3 家庭目标 stars 只算正向能力星 =1', familyGoalProgress(c3s, { kind: 'stars', target: 5, reward: '' }).current === 1)
+check('C3 家庭目标达成判定与封顶 100%', familyGoalProgress(c3s, { kind: 'days', target: 1, reward: '' }).done && familyGoalProgress(c3s, { kind: 'days', target: 1, reward: '' }).pct === 100)
 
 if (failed) {
   console.error(`smoke-unit 失败 ${failed} 项`)

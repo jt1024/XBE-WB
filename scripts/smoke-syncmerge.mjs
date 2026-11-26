@@ -34,6 +34,7 @@ try {
   b.logs = [{ kidId: 'k1', date: '2026-11-10', tasks: [], creditsEarned: 2, allDone: false }]
   ok(hashState(a)['logs'] !== hashState(b)['logs'], '内容变化哈希变化')
   ok(LEARNING_KEYS.includes('ledger') && CONTENT_KEYS.includes('items'), '学习域 / 内容域键划分正确')
+  ok(LEARNING_KEYS.includes('daysOff') && LEARNING_KEYS.includes('sprintStarRewards'), 'C2 新键 daysOff / sprintStarRewards 归入学习域（行级并集）')
 
   // 1. 有快照：只本机改（学习域 logs）→ 保留本机（后续会上传本机）
   const s1 = base(), c1 = clone(s1)

@@ -172,6 +172,52 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .pig .cell.teal { background: var(--teal-lt); }
 .pig .cell .num { font-size: 26px; font-weight: 700; }
 .flame { color: var(--coral); font-weight: 600; }
+
+/* ===== 积分体系 C3：HUD / 徽章墙 / 本周账本 / 商城控制台 ===== */
+.hud { display: flex; gap: 16px; align-items: center; margin-bottom: 10px; }
+.hud-ring { flex: 0 0 84px; width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; }
+.hud-ring-in {
+  width: 66px; height: 66px; border-radius: 50%; background: var(--card);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15;
+}
+.hud-ring-in b { font-size: 26px; color: var(--purple); }
+.hud-ring-in span { font-size: 11px; color: var(--tx2); }
+.hud-main { min-width: 0; flex: 1; }
+.hud-title { display: block; font-size: 16px; margin-bottom: 2px; }
+.hud-books { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.hud-book { border-radius: 99px; padding: 2px 10px; font-size: 12px; background: #f1f0f8; }
+.hud-book.ability { background: var(--purple-lt); color: var(--purple); }
+.hud-book.coin { background: var(--amber-lt); color: var(--amber); }
+.hud-book.heart { background: var(--red-lt); color: var(--coral); }
+.week-ledger {
+  display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; padding: 8px 0;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 10px;
+}
+.week-ledger b { color: var(--teal); }
+.shop-section { margin-top: 14px; }
+.shop-tier-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 8px; flex-wrap: wrap; }
+.shop-tier-head span { font-size: 12px; }
+.badge-wall { display: flex; gap: 10px; overflow-x: auto; padding: 10px 2px 12px; scroll-snap-type: x mandatory; }
+.badge-item {
+  flex: 0 0 118px; scroll-snap-align: start; border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 2px; font-size: 12px;
+}
+.badge-icon { font-size: 26px; line-height: 1.2; }
+.badge-item .muted { font-size: 11px; line-height: 1.35; }
+.goal-track { height: 10px; border-radius: 99px; background: var(--purple-lt); overflow: hidden; margin-top: 8px; }
+.goal-track > div { height: 100%; background: var(--purple); border-radius: 99px; transition: width .3s; }
+.goal-track > div.done { background: var(--teal); }
+.star-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.star-row { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.star-row b { flex: 1; }
+.star-val { color: var(--purple); font-weight: 700; white-space: nowrap; }
+.star-val.minus { color: var(--coral); }
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
+.dash-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: #fff; }
+.dash-card h3 { font-size: 14px; margin-bottom: 6px; }
+.dash-line { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 2px 0; }
+.dash-warn { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--coral-lt); color: var(--coral); font-size: 12px; }
+.shelf-hint { font-size: 12px; color: var(--teal); margin-top: 4px; }
 .avatar-pick { font-size: 26px; display: flex; gap: 6px; flex-wrap: wrap; }
 .avatar-pick span { cursor: pointer; padding: 4px; border-radius: 10px; border: 2px solid transparent; }
 .avatar-pick span.on { border-color: var(--purple); background: var(--purple-lt); }

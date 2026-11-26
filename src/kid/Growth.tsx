@@ -1,6 +1,8 @@
 import { AppState, Kid } from '../types'
 import { TEXTBOOK_DEFS, textbookById } from '../textbook'
 import { familyBoard, bestCurve, unitStages, activeTextbookId } from '../growth'
+import { badgesOf, abilityByUnit, familyGoalProgress, GOAL_KIND_LABEL } from '../creditsView'
+import { creditBreakdown } from '../store'
 
 /** P2 低成本四项里的三项：家庭内榜 / 个人最佳曲线 / 单元闯关地图（全部纯本机数据） */
 export default function GrowthTab({ s, kid }: { s: AppState; kid: Kid }) {
@@ -10,9 +12,78 @@ export default function GrowthTab({ s, kid }: { s: AppState; kid: Kid }) {
   const stages = unitStages(s, kid.id, def.id)
   const cleared = stages.filter((x) => x.cleared).length
   const peak = curve.length ? curve[curve.length - 1].peak : null
+  // C3：徽章 / 能力星明细 / 家庭共同目标全部只读派生，不新增同步字段
+  const badges = badgesOf(s, kid.id)
+  const stars = creditBreakdown(s, kid.id).ability
+  const unitStars = abilityByUnit(s, kid.id)
+  const goal = s.settings.familyGoal
+  const goalProgress = goal ? familyGoalProgress(s, goal) : null
 
   return (
     <div>
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>🏅 我的徽章墙</h2>
+          <span className="chip amber">只记录做到的事</span>
+        </div>
+        <p className="muted">都是真实做到才亮起来的徽章，不加分、不排名，也不逼你集齐。</p>
+        {badges.length === 0 ? (
+          <div className="empty-note">再来几次学习 / 复习 / 跟读，第一枚徽章就会亮起来。</div>
+        ) : (
+          <div className="badge-wall">
+            {badges.map((b) => (
+              <div key={b.id} className="badge-item" title={b.desc}>
+                <div className="badge-icon">{b.icon}</div>
+                <b>{b.title}</b>
+                <span className="muted">{b.desc}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>🤝 本周全家目标</h2>
+          {goalProgress?.done && <span className="chip teal">已达成 🎉</span>}
+        </div>
+        {!goal || !goalProgress ? (
+          <div className="empty-note">还没设全家目标。请家长在「学分商店 → 家庭共同目标」里定一个，大家一起完成。</div>
+        ) : (
+          <>
+            <p className="muted">
+              本周全家{GOAL_KIND_LABEL[goal.kind]} <b>{goalProgress.current}/{goalProgress.target}</b>
+              {goal.reward ? ` · 达成后：${goal.reward}` : ''}
+            </p>
+            <div className="goal-track"><div className={goalProgress.done ? 'done' : ''} style={{ width: `${goalProgress.pct}%` }} /></div>
+            <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+              这是全家一起做的事，不是排行榜；达成后由家长兑现约定，不扣学分。
+            </p>
+          </>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>⭐ 能力星明细</h2>
+          <span className="chip teal">{Math.max(0, stars)} 星 · 不能花</span>
+        </div>
+        <p className="muted">能力星只在「真学会了」的时候发：复习掌握、跟读达标、单元满分。这里按单元看它们从哪来。</p>
+        {unitStars.length === 0 ? (
+          <div className="empty-note">还没有能力星。完成一次复习或跟读就有机会拿到。</div>
+        ) : (
+          <div className="star-list">
+            {unitStars.map((u) => (
+              <div key={u.unit} className="star-row">
+                <b>{u.unit}</b>
+                <span className="muted">{u.count} 次</span>
+                <span className={u.stars < 0 ? 'star-val minus' : 'star-val'}>{u.stars > 0 ? '+' : ''}{u.stars} ⭐</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <h2 style={{ margin: 0 }}>🏆 家庭内榜</h2>

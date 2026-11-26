@@ -52,6 +52,8 @@ export function defaultState(): AppState {
     follows: [],
     sprints: [],
     sprintRewards: [],
+    sprintStarRewards: [],
+    daysOff: [],
     tombstones: [],
     settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
   }
@@ -326,6 +328,8 @@ export function replaceState(next: AppState) {
     ...next,
     sprints: Array.isArray(next.sprints) ? next.sprints : [],
     sprintRewards: Array.isArray(next.sprintRewards) ? next.sprintRewards : [],
+    sprintStarRewards: Array.isArray(next.sprintStarRewards) ? next.sprintStarRewards : [],
+    daysOff: Array.isArray(next.daysOff) ? next.daysOff : [],
     settings: { ...base.settings, ...(next.settings || {}) },
   }
   save(current)
@@ -463,14 +467,114 @@ export function abilityLevelOf(stars: number): { level: number; name: string; mi
 export const HEART_VALUES = [1, 3, 5, 10, -5] as const
 export const HEART_WEEKLY_CAP = 30
 
+/* ======== 积分体系 C2：能力星发放规则（拍板 §2.2 / 红线） ======== */
+
+/** 单笔能力星面值：最高单笔 +5（单元挑战满分），答错每日累计封顶 −5 */
+export const ABILITY_REWARD = {
+  reviewCorrect: 1,
+  reviewWrong: -1,
+  followPass: 2,
+  sprintFull: 5,
+  dailyPenaltyCap: 5,
+} as const
+
+/** 当日已扣能力星（正数；只数 kind=ability 的负流水） */
+export function abilityPenaltyToday(s: AppState, kidId: string, date = today()): number {
+  return s.ledger
+    .filter((e) => e.kidId === kidId && kindOf(e) === 'ability' && e.delta < 0 && fmtDate(new Date(e.ts)) === date)
+    .reduce((a, e) => a - e.delta, 0)
+}
+
+/**
+ * 复习答对 / 答错发能力星。
+ * - 答对 +1：只在该条**到期后**答对才给（防提前刷）；`dueAt` 缺省视为已到期（旧数据兼容）。
+ * - 答错 −1：仅家长开启 `abilityPenalty` 的孩子扣（老二默认不扣），当日累计封顶 −5。
+ * 返回本次实际发放的星数（便于轻提示 / 测试），不在这里写 DailyLog。
+ */
+export function rewardReviewStar(s: AppState, kid: Kid, itemId: string, kind: AnswerKind, dueAt?: number): number {
+  if (kind === 'known') {
+    if (dueAt != null && dueAt > endOfToday()) return 0
+    addCredits(s, kid.id, ABILITY_REWARD.reviewCorrect, `复习掌握：${itemId}`, false, 'ability')
+    return ABILITY_REWARD.reviewCorrect
+  }
+  if (kind === 'wrong' && kid.abilityPenalty === true) {
+    const used = abilityPenaltyToday(s, kid.id)
+    const room = ABILITY_REWARD.dailyPenaltyCap - used
+    if (room <= 0) return 0
+    const delta = -Math.min(1, room)
+    addCredits(s, kid.id, delta, `复习答错：${itemId}`, false, 'ability')
+    return delta
+  }
+  return 0
+}
+
+/** 跟读达标发 +2 能力星；达标口径：评测分 ≥80，无评测分时自评 3「很好」视为达标 */
+export function rewardFollowStar(s: AppState, kidId: string, itemId: string, e: FollowEntry): number {
+  const pass = typeof e.score === 'number' ? e.score >= 80 : e.selfScore === 3
+  if (!pass) return 0
+  addCredits(s, kidId, ABILITY_REWARD.followPass, `跟读达标：${itemId}`, false, 'ability')
+  return ABILITY_REWARD.followPass
+}
+
+/** 心意分本周已发合计（自然周周一 00:00 起算），用于单周 +30 上限校验 */
+export function heartWeeklyUsed(s: AppState, kidId: string, now = new Date()): number {
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
+  return s.ledger
+    .filter((e) => e.kidId === kidId && kindOf(e) === 'heart' && e.delta > 0 && e.ts >= start.getTime())
+    .reduce((a, e) => a + e.delta, 0)
+}
+
+/** 家长手动发心意分前校验：面值必须在枚举内，且本周累计不得超 +30 */
+export function heartGrantError(s: AppState, kidId: string, delta: number, now = new Date()): string | null {
+  if (!(HEART_VALUES as readonly number[]).includes(delta)) return '心意分只能选 +1 / +3 / +5 / +10 / −5。'
+  if (delta > 0 && heartWeeklyUsed(s, kidId, now) + delta > HEART_WEEKLY_CAP) {
+    return `本周心意分已达上限 +${HEART_WEEKLY_CAP}，下周再发。`
+  }
+  return null
+}
+
+/** 请假日键：`kidId|YYYY-MM-DD` */
+export function dayOffKey(kidId: string, date: string): string {
+  return `${kidId}|${date}`
+}
+
+export function isDayOff(s: AppState, kidId: string, date: string): boolean {
+  return (s.daysOff ?? []).includes(dayOffKey(kidId, date))
+}
+
+export function setDayOff(s: AppState, kidId: string, date: string, off: boolean): void {
+  const cur = new Set(s.daysOff ?? [])
+  const key = dayOffKey(kidId, date)
+  if (off) cur.add(key)
+  else cur.delete(key)
+  s.daysOff = [...cur]
+}
+
+/**
+ * 连续打卡（C2 口径）：**当天任一任务完成即达成**（`log.achieved`），不再要求全部完成。
+ * 旧 log 无 achieved → 回退 allDone，历史连续天数不追溯重算。
+ * 请假日跳过（既不加也不打断）；家长关闭 streakEnabled 的孩子不计连续打卡。
+ */
 export function streakOf(s: AppState, kidId: string): number {
+  const kid = (s.kids ?? []).find((k) => k.id === kidId)
+  if (kid && kid.streakEnabled === false) return 0
   let streak = 0
   const d = new Date()
-  const log = getLog(s, kidId, fmtDate(d))
-  if (!log || !log.allDone) d.setDate(d.getDate() - 1)
+  const achieved = (date: string) => {
+    const l = getLog(s, kidId, date)
+    return !!l && (l.achieved ?? l.allDone) && !isDayOff(s, kidId, date)
+  }
+  if (!achieved(fmtDate(d))) d.setDate(d.getDate() - 1)
   for (;;) {
-    const l = getLog(s, kidId, fmtDate(d))
-    if (!l || !l.allDone) break
+    const key = fmtDate(d)
+    // 请假日透明跳过：既不增长也不打断（累计请假不惩罚）
+    if (isDayOff(s, kidId, key)) {
+      d.setDate(d.getDate() - 1)
+      continue
+    }
+    if (!achieved(key)) break
     streak++
     d.setDate(d.getDate() - 1)
   }
@@ -685,10 +789,15 @@ export function streakDaysOf(s: AppState): number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 7
 }
 
+/** 今日全勤额外奖励（方案 §2.3）；常量不放 Settings，避免扩大 syncMerge 字段冲突面 */
+export const FULL_ATTENDANCE_BONUS = 3
+
 /**
  * 完成一项今日任务并发分。
  * 批次0 修口径：回调回传「本次增量 delta」与「当天累计 dayTotal」两个数——
  * 旧版只回传 log.creditsEarned（当天累计），调用方拿它弹「+N 学分」会把累计当本次增量显示错。
+ * C2 口径（方案 §2.3）：**任一任务完成即当日达成**（achieved），连续打卡看达成不看全勤；
+ * 全部完成仍发 baseCredit，另外给「今日全勤」+3。周期奖励在首次达成时判定，避免首日全勤前漏发。
  * 注意：听写全对那笔由 KidApp 在 completeTask 之外单独发，不在这里的 delta 内（见 KidApp 提交点）。
  */
 export function completeTask(
@@ -704,16 +813,24 @@ export function completeTask(
   const taskCredit = s.settings.taskCredit
   addCredits(s, kid.id, taskCredit, `完成任务：${t.label}`)
   log.creditsEarned += taskCredit
-  if (log.tasks.every((x) => x.done) && !log.allDone) {
-    log.allDone = true
-    addCredits(s, kid.id, s.settings.baseCredit, '完成今日全部任务')
-    log.creditsEarned += s.settings.baseCredit
+
+  // C2：任一任务完成 → 当日达成。只在「首次达成」这一刻判定连续打卡周期奖励，
+  // 之后补做其他任务不再重复判定（幂等）。
+  if (!log.achieved) {
+    log.achieved = true
     const streak = streakOf(s, kid.id)
     const cycle = streakDaysOf(s)
     if (streak > 0 && streak % cycle === 0) {
       addCredits(s, kid.id, s.settings.streakBonus, `连续打卡 ${streak} 天奖励`)
       log.creditsEarned += s.settings.streakBonus
     }
+  }
+  if (log.tasks.every((x) => x.done) && !log.allDone) {
+    log.allDone = true
+    addCredits(s, kid.id, s.settings.baseCredit, '完成今日全部任务')
+    log.creditsEarned += s.settings.baseCredit
+    addCredits(s, kid.id, FULL_ATTENDANCE_BONUS, '今日全勤')
+    log.creditsEarned += FULL_ATTENDANCE_BONUS
   }
   creditsEarnedHint(log.creditsEarned - before, log.creditsEarned)
 }
@@ -824,21 +941,31 @@ export function sprintRewardedUnits(s: AppState): string[] {
 }
 
 /**
- * 结算一次已全部过关的单元挑战：逐个 Unit 发分，返回本次实发分数。
- * 幂等（按 sprintRewards 去重），可在「完成」按钮里安全调用；只写 ledger 与 sprintRewards，
+ * 结算一次已全部过关的单元挑战：逐个 Unit 发分，返回本次实发**成就币**。
+ * 幂等（按 sprintRewards 去重），可在「完成」按钮里安全调用；只写 ledger 与发分标记，
  * 不写 DailyLog / 不调 completeTask，因此不影响今日完成与连续打卡。
+ *
+ * C2（方案 §2.2）：全程无「再看看 / 答错」时，每个新 Unit 另发 +5 能力星（最高单笔），
+ * 有错则 0 星；星有独立的 sprintStarRewards 幂等键，不与币发分标记互相占用。
  */
 export function awardSprintCredits(s: AppState, sp: UnitSprint): number {
   if (!Array.isArray(s.sprintRewards)) s.sprintRewards = []
+  if (!Array.isArray(s.sprintStarRewards)) s.sprintStarRewards = []
   const book = textbookById(sp.textbookId)?.shortName ?? sp.textbookId
   const perUnit = sprintUnitCreditOf(s)
+  const fullMarks = !sp.wrongItemIds || sp.wrongItemIds.length === 0
   let earned = 0
   for (const u of sp.unitNames) {
     const key = sprintRewardKey(sp.kidId, sp.textbookId, u)
-    if (s.sprintRewards.includes(key)) continue
-    s.sprintRewards.push(key)
-    addCredits(s, sp.kidId, perUnit, `单元挑战：${book} · ${u}`)
-    earned += perUnit
+    if (!s.sprintRewards.includes(key)) {
+      s.sprintRewards.push(key)
+      addCredits(s, sp.kidId, perUnit, `单元挑战：${book} · ${u}`)
+      earned += perUnit
+    }
+    if (fullMarks && !s.sprintStarRewards.includes(key)) {
+      s.sprintStarRewards.push(key)
+      addCredits(s, sp.kidId, ABILITY_REWARD.sprintFull, `单元满分：${book} · ${u}`, false, 'ability')
+    }
   }
   return earned
 }

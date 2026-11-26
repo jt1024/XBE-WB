@@ -1,7 +1,8 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
-import { AppState, ItemType, Kid, Tier, FlashMode } from '../types'
-import { getState, subscribe, update, uid, balanceOf, availableOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems, addCredits, streakDaysOf, sprintUnitCreditOf } from '../store'
+import { AppState, FamilyGoal, ItemType, Kid, Tier, FlashMode } from '../types'
+import { getState, subscribe, update, uid, balanceOf, availableOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems, addCredits, streakDaysOf, sprintUnitCreditOf, HEART_VALUES, HEART_WEEKLY_CAP, heartGrantError, heartWeeklyUsed, dayOffKey, isDayOff, setDayOff, creditBreakdown } from '../store'
+import { weekLedger, heartShare, priceSuggestion, GOAL_KIND_LABEL } from '../creditsView'
 import type { LearningBackup } from '../store'
 import { KEY_LABEL } from '../syncMerge'
 import { parseCsv, SAMPLE_CSV } from '../csv'
@@ -967,27 +968,68 @@ function ShopTab({ s }: { s: AppState }) {
   const [name, setName] = useState('')
   const [cost, setCost] = useState(20)
   const [tier, setTier] = useState<Tier>('instant')
+  // C3：货架建议价按哪个孩子的周均收入估算（默认老大）
+  const [priceKid, setPriceKid] = useState('')
+  const suggestFor = priceKid || s.kids[0]?.id || ''
+  const suggest = suggestFor ? priceSuggestion(s, suggestFor, tier) : null
   // 批次1：家长手动奖励 / 扣分（选孩子、分值、必填理由、二次确认）
   const [rewardKid, setRewardKid] = useState('')
   const [rewardDelta, setRewardDelta] = useState(5)
   const [rewardReason, setRewardReason] = useState('')
   const [rewardMsg, setRewardMsg] = useState('')
+  // C2：请假标记（当天不打断连续打卡、不惩罚）
+  const [offKid, setOffKid] = useState('')
+  const [offDate, setOffDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [offMsg, setOffMsg] = useState('')
   const giveReward = () => {
-    if (!rewardKid || !Number.isFinite(rewardDelta) || rewardDelta === 0) {
-      setRewardMsg('请选择孩子，并填写非 0 的分值。'); return
-    }
-    if (Math.abs(rewardDelta) > 50) { setRewardMsg('单次奖励 / 扣分不能超过 50 分。'); return }
+    if (!rewardKid) { setRewardMsg('请选择孩子。'); return }
     const reason = rewardReason.trim()
     if (!reason) { setRewardMsg('请填写理由，孩子会在流水里看到。'); return }
+    // C2：心意指分固定面值 +1/+3/+5/+10/−5，单周正向累计上限 +30（方案 §2.4）
+    const err = heartGrantError(s, rewardKid, rewardDelta)
+    if (err) { setRewardMsg(err); return }
     const kid = s.kids.find((k) => k.id === rewardKid)
-    if (!kid || !window.confirm(`给 ${kid.name} ${rewardDelta > 0 ? '+' : ''}${rewardDelta} 学分？理由：${reason}`)) return
+    if (!kid || !window.confirm(`给 ${kid.name} ${rewardDelta > 0 ? '+' : ''}${rewardDelta} 心意分？理由：${reason}`)) return
     // C1：家长手动奖励归心意分 💛（仍可消费，余额口径不变；与孩子自己挣的成就币分账）
-    update((d) => addCredits(d, rewardKid, Math.floor(rewardDelta), `家长奖励：${reason}`, false, 'heart'))
-    setRewardMsg(`已${rewardDelta > 0 ? '奖励' : '扣除'} ${kid.name} ${Math.abs(Math.floor(rewardDelta))} 学分。`)
+    update((d) => addCredits(d, rewardKid, rewardDelta, `家长奖励：${reason}`, false, 'heart'))
+    setRewardMsg(`已${rewardDelta > 0 ? '奖励' : '扣除'} ${kid.name} ${Math.abs(rewardDelta)} 心意分。`)
     setRewardReason('')
   }
   return (
     <div>
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>📊 三本账仪表盘</h2>
+          <span className="chip">防通胀：看占比，不只看余额</span>
+        </div>
+        <p className="muted">
+          ⭐ 能力星是「学会了」的证据、不可消费；🪙 成就币来自每日任务；💛 心意分由家长手动给。
+          心意分占可消费来源超过 50% 时会预警——孩子可能不是在学，是在求分。
+        </p>
+        <div className="dash-grid">
+          {s.kids.map((k) => {
+            const bk = creditBreakdown(s, k.id)
+            const wk = weekLedger(s, k.id)
+            const share = Math.round(heartShare(s, k.id) * 100)
+            return (
+              <div className="dash-card" key={k.id}>
+                <h3>{k.avatar} {k.name}</h3>
+                <div className="dash-line"><span>⭐ 能力星（不可花）</span><b>{bk.ability}</b></div>
+                <div className="dash-line"><span>🪙 成就币</span><b>{bk.coin}</b></div>
+                <div className="dash-line"><span>💛 心意分</span><b>{bk.heart}</b></div>
+                <div className="dash-line"><span>本周获得 / 消费</span><b>+{wk.earnedTotal} / {wk.spentTotal}</b></div>
+                <div className="dash-line"><span>心意分占比</span><b>{share}%</b></div>
+                {share > 50 && (
+                  <div className="dash-warn">
+                    ⚠️ 心意分占比超过 50%。先停几天手动加分，看看学习本身能不能撑住动力。
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {s.kids.length === 0 && <div className="empty">还没有孩子。</div>}
+        </div>
+      </div>
       <div className="card">
         <h2>学分规则</h2>
         <div className="grid4">
@@ -1001,15 +1043,115 @@ function ShopTab({ s }: { s: AppState }) {
         <p className="muted" style={{ marginTop: 8 }}>
           周期 / 单元学分留空或填 0 会按默认 7 天 / 10 分处理。修改只影响以后发放的学分，不追溯重算历史流水。
         </p>
+        <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+          <b>请假 / 冻结连续打卡</b>
+          <p className="muted" style={{ fontSize: 12, margin: '4px 0 8px' }}>
+            生病、考试、出游标记请假：当天不打断连续打卡，也不倒扣（Duolingo streak freeze 的家庭版）。
+          </p>
+          <div className="grid4">
+            <div>
+              <label>孩子</label>
+              <select aria-label="请假孩子" value={offKid} onChange={(e) => setOffKid(e.target.value)}>
+                <option value="">请选择</option>
+                {s.kids.map((k) => <option key={k.id} value={k.id}>{k.avatar} {k.name}</option>)}
+              </select>
+            </div>
+            <div><label>日期</label><input aria-label="请假日期" type="date" value={offDate} onChange={(e) => setOffDate(e.target.value)} /></div>
+            <div style={{ alignSelf: 'end' }}>
+              <button
+                style={{ width: '100%' }}
+                disabled={!offKid || !offDate}
+                onClick={() => {
+                  if (!offKid || !offDate) return
+                  const on = !isDayOff(s, offKid, offDate)
+                  update((d) => setDayOff(d, offKid, offDate, on))
+                  setOffMsg(on ? `已标记 ${offDate} 请假，连续打卡不会断。` : `已取消 ${offDate} 请假。`)
+                }}
+              >
+                {offKid && isDayOff(s, offKid, offDate) ? '取消请假' : '标记请假'}
+              </button>
+            </div>
+          </div>
+          {offMsg && <p className="muted" style={{ marginTop: 8 }}>{offMsg}</p>}
+          {(s.daysOff ?? []).length > 0 && (
+            <div className="row" style={{ marginTop: 8, gap: 6, flexWrap: 'wrap' }}>
+              {(s.daysOff ?? []).map((key) => {
+                const [kidId, date] = key.split('|')
+                const kid = s.kids.find((k) => k.id === kidId)
+                return (
+                  <button key={key} className="ghost" title="点击取消请假" onClick={() => {
+                    update((d) => setDayOff(d, kidId, date, false))
+                    setOffMsg(`已取消 ${kid?.name ?? ''} ${date} 请假。`)
+                  }}>
+                    {kid?.name ?? kidId} · {date} ×
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+        <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+          <b>本周全家共同目标</b>
+          <p className="muted" style={{ fontSize: 12, margin: '4px 0 8px' }}>
+            全家共享一份目标，不做孩子排名；达成后由家长兑现约定，不从商城扣分。孩子端「成长」页只读看进度。
+          </p>
+          <div className="grid4">
+            <div>
+              <label>目标类型</label>
+              <select aria-label="共同目标类型" value={s.settings.familyGoal?.kind ?? 'days'} onChange={(e) => update((d) => {
+                const cur = d.settings.familyGoal
+                d.settings.familyGoal = { kind: e.target.value as FamilyGoal['kind'], target: cur?.target ?? 5, reward: cur?.reward ?? '' }
+              })}>
+                {(Object.keys(GOAL_KIND_LABEL) as FamilyGoal['kind'][]).map((k) => (
+                  <option key={k} value={k}>{GOAL_KIND_LABEL[k]}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label>目标数值</label>
+              <input aria-label="共同目标数值" type="number" min={1} value={s.settings.familyGoal?.target ?? 5}
+                onChange={(e) => update((d) => {
+                  const cur = d.settings.familyGoal ?? { kind: 'days' as FamilyGoal['kind'], target: 5, reward: '' }
+                  d.settings.familyGoal = { ...cur, target: Math.max(1, Number(e.target.value) || 1) }
+                })} />
+            </div>
+            <div>
+              <label>达成后的约定</label>
+              <input aria-label="共同目标奖励" value={s.settings.familyGoal?.reward ?? ''} placeholder="如：一起去动物园"
+                onChange={(e) => update((d) => {
+                  const cur = d.settings.familyGoal ?? { kind: 'days' as FamilyGoal['kind'], target: 5, reward: '' }
+                  d.settings.familyGoal = { ...cur, reward: e.target.value }
+                })} />
+            </div>
+            <div style={{ alignSelf: 'end' }}>
+              <button className="ghost" style={{ width: '100%' }} disabled={!s.settings.familyGoal}
+                onClick={() => update((d) => { delete d.settings.familyGoal })}>清除目标</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div className="card">
         <h2>兑换商品</h2>
+        <div className="shelf-hint" style={{ marginBottom: 10 }}>
+          {suggest ? (
+            <>
+              建议价 <b>{suggest.mid} 分</b> · {suggest.hint}。
+              {s.kids.length > 1 && (
+                <> 按 <select aria-label="建议价参考孩子" value={suggestFor} onChange={(e) => setPriceKid(e.target.value)}>
+                  {s.kids.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+                </select> 的周均收入估算。</>
+              )}
+            </>
+          ) : '先添加一个孩子，才能按周产出反推建议价。'}
+          <br />
+          层级区间：即时 5–20 / 特权 40–100 / 大件 150–500。特权层默认一周有效，由家长和孩子线下约定。
+        </div>
         <div className="grid4">
           <div><label>名称</label><input aria-label="商品名称" value={name} onChange={(e) => setName(e.target.value)} /></div>
           <div><label>所需学分</label><input aria-label="商品所需学分" type="number" min={1} value={cost} onChange={(e) => setCost(Number(e.target.value))} /></div>
           <div>
             <label>层级</label>
-            <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
+            <select aria-label="商品层级" value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
               <option value="instant">即时小确幸</option>
               <option value="privilege">特权体验</option>
               <option value="big">大件目标</option>
@@ -1029,14 +1171,24 @@ function ShopTab({ s }: { s: AppState }) {
             </button>
           </div>
         </div>
-        <TableWrap style={{ marginTop: 12 }}>
-          <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>状态</th><th></th></tr></thead>
+        <TableWrap wide style={{ marginTop: 12 }}>
+          <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>库存</th><th>状态</th><th></th></tr></thead>
           <tbody>
             {s.products.map((p) => (
               <tr key={p.id}>
                 <td>{p.name}</td>
                 <td>{p.cost}</td>
                 <td><span className={p.tier === 'big' ? 'chip coral' : 'chip'}>{TIER_LABEL[p.tier]}</span></td>
+                <td>
+                  <input
+                    aria-label={`${p.name} 库存`} type="number" min={0}
+                    style={{ width: 70 }} value={p.stock}
+                    onChange={(e) => update((d) => {
+                      const x = d.products.find((y) => y.id === p.id)
+                      if (x) x.stock = Math.max(0, Number(e.target.value) || 0)
+                    })}
+                  />
+                </td>
                 <td>
                   <button onClick={() => update((d) => { const x = d.products.find((y) => y.id === p.id)!; x.active = !x.active })}>
                     {p.active ? '上架中' : '已下架'}
@@ -1052,7 +1204,7 @@ function ShopTab({ s }: { s: AppState }) {
                 </td>
               </tr>
             ))}
-            {s.products.length === 0 && <tr><td colSpan={5} className="muted">还没有商品。</td></tr>}
+            {s.products.length === 0 && <tr><td colSpan={6} className="muted">还没有商品。</td></tr>}
           </tbody>
         </TableWrap>
       </div>
@@ -1086,10 +1238,18 @@ function ShopTab({ s }: { s: AppState }) {
               {s.kids.map((k) => <option key={k.id} value={k.id}>{k.avatar} {k.name}</option>)}
             </select>
           </div>
-          <div><label>分值（负数扣分）</label><input aria-label="奖励分值" type="number" min={-50} max={50} value={rewardDelta} onChange={(e) => setRewardDelta(Number(e.target.value))} /></div>
-          <div><label>理由（必填，±50 内）</label><input value={rewardReason} placeholder="如：主动帮忙做家务" onChange={(e) => setRewardReason(e.target.value)} /></div>
+          <div>
+            <label>心意分面值</label>
+            <select aria-label="奖励分值" value={rewardDelta} onChange={(e) => setRewardDelta(Number(e.target.value))}>
+              {HEART_VALUES.map((v) => <option key={v} value={v}>{v > 0 ? `+${v}` : v}</option>)}
+            </select>
+          </div>
+          <div><label>理由（必填）</label><input value={rewardReason} placeholder="如：主动帮忙做家务" onChange={(e) => setRewardReason(e.target.value)} /></div>
           <div style={{ alignSelf: 'end' }}><button className="primary" style={{ width: '100%' }} onClick={giveReward}>确认发放</button></div>
         </div>
+        <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>
+          固定面值 +1 / +3 / +5 / +10 / −5；本周已发 +{rewardKid ? heartWeeklyUsed(s, rewardKid) : 0} / +{HEART_WEEKLY_CAP}，超额会拦下。
+        </p>
         {rewardMsg && <p className="muted" style={{ marginTop: 8 }}>{rewardMsg}</p>}
       </div>
     </div>
@@ -1530,10 +1690,10 @@ function FamilyTab({ s }: { s: AppState }) {
       <div className="card">
         <h2>家庭成员</h2>
         <p className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
-          <b>翻卡方向</b>由家长按孩子设置，孩子端不能自己改：<b>英 → 中</b> 只出英文正面（适合还不认汉字的幼儿园孩子），翻面才看中文；<b>🎲 随机</b> 把「英→中 / 中→英」按卡混合（适合认识汉字、要练英文产出的孩子）。设置随家庭数据一起云同步，换设备后同样生效。
+          <b>翻卡方向</b>由家长按孩子设置，孩子端不能自己改：<b>英 → 中</b> 只出英文正面（适合还不认汉字的幼儿园孩子），翻面才看中文；<b>🎲 随机</b> 把「英→中 / 中→英」按卡混合（适合认识汉字、要练英文产出的孩子）。<b>答错 −1 ⭐</b> 建议只给认识汉字的大孩子开、幼儿关（答错扣分容易挫败）；<b>计入连续打卡</b> 可给不做长周期承诺的幼儿关掉。设置随家庭数据一起云同步，换设备后同样生效。
         </p>
         <TableWrap wide>
-          <thead><tr><th>孩子</th><th style={{ whiteSpace: 'nowrap' }}>翻卡方向</th><th>可学教材</th><th style={{ whiteSpace: 'nowrap' }}>可用 / 储蓄积分</th><th></th></tr></thead>
+          <thead><tr><th>孩子</th><th style={{ whiteSpace: 'nowrap' }}>翻卡方向</th><th>可学教材</th><th style={{ whiteSpace: 'nowrap' }}>可用 / 储蓄积分</th><th style={{ whiteSpace: 'nowrap' }}>能力星 / 连续打卡</th><th></th></tr></thead>
           <tbody>
             {s.kids.map((k) => {
               const b = balanceOf(s, k.id)
@@ -1588,6 +1748,34 @@ function FamilyTab({ s }: { s: AppState }) {
                     </div>
                   </td>
                   <td>{b.spendable} / {b.saved}</td>
+                  <td>
+                    <div className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
+                        <input
+                          type="checkbox" style={{ width: 'auto', margin: 0, padding: 0 }}
+                          aria-label={`${k.name} 答错扣能力星`}
+                          checked={k.abilityPenalty === true}
+                          onChange={(e) => update((d) => {
+                            const kk = d.kids.find((x) => x.id === k.id)
+                            if (kk) kk.abilityPenalty = e.target.checked
+                          })}
+                        />
+                        答错 −1 ⭐
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
+                        <input
+                          type="checkbox" style={{ width: 'auto', margin: 0, padding: 0 }}
+                          aria-label={`${k.name} 计入连续打卡`}
+                          checked={k.streakEnabled !== false}
+                          onChange={(e) => update((d) => {
+                            const kk = d.kids.find((x) => x.id === k.id)
+                            if (kk) kk.streakEnabled = e.target.checked
+                          })}
+                        />
+                        计入连续打卡
+                      </label>
+                    </div>
+                  </td>
                   <td>
                     <button
                       className="ghost"

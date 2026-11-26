@@ -120,9 +120,13 @@ try {
   if ((badProg.lapses ?? 0) < 1) fail('「再练练」应记一次遗忘')
   const goodProg = st.progress.find((p) => p.kidId === kidId && p.itemId === good.itemId)
   if ((goodProg.reps ?? 0) < 1) fail('「读得很好」应推进复习间隔')
-  const total = st.ledger.filter((e) => e.kidId === kidId).reduce((a, e) => a + e.delta, 0)
-  if (total !== 4) fail(`翻卡+跟读应得 4 分，实际 ${total}`)
-  log(`跟读记录落库：${rec.entries.length} 条自评，「再练练」入弱项(lapses=${badProg.lapses})，学分 ${total}`)
+  const mine = st.ledger.filter((e) => e.kidId === kidId)
+  const coin = mine.filter((e) => (e.kind ?? 'coin') === 'coin').reduce((a, e) => a + e.delta, 0)
+  const star = mine.filter((e) => e.kind === 'ability').reduce((a, e) => a + e.delta, 0)
+  if (coin !== 4) fail(`翻卡+跟读应得 4 成就币，实际 ${coin}`)
+  // C2：跟读自评「很好」+2 能力星（1 条达标，另 1 条跳过 / 1 条再练练）
+  if (star !== 2) fail(`跟读达标应得 2 能力星，实际 ${star}`)
+  log(`跟读记录落库：${rec.entries.length} 条自评，「再练练」入弱项(lapses=${badProg.lapses})，成就币 ${coin} / 能力星 ${star}`)
 
   log('跟读界面测试全部通过')
 } catch (e) {

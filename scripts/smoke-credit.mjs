@@ -56,17 +56,18 @@ try {
   await page.getByRole('button', { name: '确认发放' }).click()
   ok(await page.getByText(/请填写理由/).count() === 1, '未填理由被拦下')
 
-  // 正常奖励 +8
+  // C2：心意分改为固定面值下拉 +10（原自由输入 8 已不在枚举内）
   await page.getByLabel('奖励对象').selectOption({ index: 1 })
-  await page.getByLabel('奖励分值').fill('8')
+  await page.getByLabel('奖励分值').selectOption('10')
   await page.getByPlaceholder('如：主动帮忙做家务').fill('主动整理书桌')
   await page.getByRole('button', { name: '确认发放' }).click()
-  await page.getByText(/已奖励 小达 8 学分|已奖励/).first().waitFor()
+  await page.getByText(/已奖励 小达 10 心意分|已奖励/).first().waitFor()
   let st = await readState()
   const kidId = st.kids[0].id
   const reward = st.ledger.find((e) => e.reason.includes('家长奖励') && e.reason.includes('主动整理书桌'))
-  ok(!!reward && reward.delta === 8, '手动奖励写入 ledger：+8、reason 含「家长奖励」与理由')
-  log('家长手动奖励通过')
+  ok(!!reward && reward.delta === 10 && reward.kind === 'heart', '手动奖励写入 ledger：+10 心意分、reason 含「家长奖励」与理由')
+  ok(await page.getByText(/本周已发 \+10 \/ \+30/).count() === 1, '心意分显示本周累计 +10 / +30 上限')
+  log('家长手动奖励（心意分面值 + 周上限）通过')
 
   // ===== 可配分值 UI =====
   ok(await page.getByText('打卡奖励周期（天）').count() === 1, '学分规则有「打卡奖励周期（天）」')
