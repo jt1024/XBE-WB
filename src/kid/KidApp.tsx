@@ -16,6 +16,7 @@ import SyncButton from '../SyncButton'
 import { TEXTBOOK_DEFS, textbookById } from '../textbook'
 import { NotesTab, NoteComposer } from './Notes'
 import GrowthTab from './Growth'
+import TableWrap from '../TableWrap'
 
 export function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState)
@@ -1239,7 +1240,7 @@ function DictationSession({
         <p className="muted" style={{ textAlign: 'center' }}>
           写对 {right} / {entries.length} 个{rate === 100 && bonus > 0 ? ` · 全对，额外 +${bonus} 分 🎉` : ''}
         </p>
-        <table>
+        <TableWrap>
           <thead><tr><th>#</th><th>正确写法</th><th>你写的</th><th></th></tr></thead>
           <tbody>
             {entries.map((e, i) => (
@@ -1251,7 +1252,7 @@ function DictationSession({
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableWrap>
         <p className="muted" style={{ marginTop: 8 }}>写错的词已经放进复习清单，过两天会再考你一次。</p>
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
           <button className="primary" onClick={onClose}>收下学分 ✓</button>
@@ -1349,7 +1350,7 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
 
       <div className="card">
         <h2>📨 我的兑换申请</h2>
-        <table>
+        <TableWrap>
           <thead><tr><th>商品</th><th>学分</th><th>状态</th></tr></thead>
           <tbody>
             {myRedemptions.map((r) => (
@@ -1365,7 +1366,7 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
             ))}
             {myRedemptions.length === 0 && <tr><td colSpan={3} className="muted">还没有申请过。</td></tr>}
           </tbody>
-        </table>
+        </TableWrap>
       </div>
     </div>
   )

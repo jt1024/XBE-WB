@@ -24,6 +24,7 @@ import {
 } from '../cloudSync'
 import type { PasswordSetupChallenge } from '../cloudSync'
 import SyncButton from '../SyncButton'
+import TableWrap from '../TableWrap'
 
 export function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState)
@@ -602,7 +603,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
             <option value="parent">仅家长补充（{unitItems.filter((i) => i.source === 'parent').length}）</option>
           </select>
         </div>
-        <table>
+        <TableWrap wide>
           <thead><tr><th>英文</th><th>音标</th><th>中文</th><th>例句 / 同类句型</th><th>来源</th><th></th></tr></thead>
           <tbody>
             {shownItems.slice().reverse().map((it) => (
@@ -646,7 +647,7 @@ function UnitDetail({ s, unitId, onBack }: { s: AppState; unitId: string; onBack
             ))}
             {shownItems.length === 0 && <tr><td colSpan={6} className="muted">这个筛选下没有词条。</td></tr>}
           </tbody>
-        </table>
+        </TableWrap>
         {/* 低频危险操作放表格底部，避免误点 */}
         {unitItems.length > 0 && (
           <div className="row" style={{ justifyContent: 'flex-end', marginTop: 10 }}>
@@ -775,7 +776,7 @@ function ReportTab({ s }: { s: AppState }) {
       {!tid && (
         <div className="card">
           <h2>按教材拆开看</h2>
-          <table>
+          <TableWrap>
             <thead><tr><th>孩子</th><th>教材</th><th>已学 / 总词条</th><th>待复习</th><th>听写正确率</th></tr></thead>
             <tbody>
               {s.kids.flatMap((k) => TEXTBOOK_DEFS.map((t) => {
@@ -791,12 +792,14 @@ function ReportTab({ s }: { s: AppState }) {
                 )
               }))}
             </tbody>
-          </table>
+          </TableWrap>
           <p className="muted">未登记教材的自定义单元归入默认教材；用上方下拉可切到单本教材看完整报告。</p>
         </div>
       )}
 
-      {s.kids.map((k) => <KidReport key={k.id} s={s} kid={k} textbookId={tid} />)}
+      <div className="report-grid">
+        {s.kids.map((k) => <KidReport key={k.id} s={s} kid={k} textbookId={tid} />)}
+      </div>
       <WeeklyPage s={s} textbookId={tid} />
     </div>
   )
@@ -877,7 +880,7 @@ function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?:
       {r.weakTop.length > 0 && (
         <div style={{ marginTop: 16 }}>
           <div className="muted" style={{ marginBottom: 6 }}>最需要补的词</div>
-          <table>
+          <TableWrap>
             <thead><tr><th>词条</th><th>中文</th><th>错次</th><th>遗忘</th></tr></thead>
             <tbody>
               {r.weakTop.map((w) => (
@@ -889,7 +892,7 @@ function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?:
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableWrap>
         </div>
       )}
 
@@ -978,7 +981,8 @@ function ShopTab({ s }: { s: AppState }) {
     if (!reason) { setRewardMsg('请填写理由，孩子会在流水里看到。'); return }
     const kid = s.kids.find((k) => k.id === rewardKid)
     if (!kid || !window.confirm(`给 ${kid.name} ${rewardDelta > 0 ? '+' : ''}${rewardDelta} 学分？理由：${reason}`)) return
-    update((d) => addCredits(d, rewardKid, Math.floor(rewardDelta), `家长奖励：${reason}`))
+    // C1：家长手动奖励归心意分 💛（仍可消费，余额口径不变；与孩子自己挣的成就币分账）
+    update((d) => addCredits(d, rewardKid, Math.floor(rewardDelta), `家长奖励：${reason}`, false, 'heart'))
     setRewardMsg(`已${rewardDelta > 0 ? '奖励' : '扣除'} ${kid.name} ${Math.abs(Math.floor(rewardDelta))} 学分。`)
     setRewardReason('')
   }
@@ -1025,7 +1029,7 @@ function ShopTab({ s }: { s: AppState }) {
             </button>
           </div>
         </div>
-        <table style={{ marginTop: 12 }}>
+        <TableWrap style={{ marginTop: 12 }}>
           <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>状态</th><th></th></tr></thead>
           <tbody>
             {s.products.map((p) => (
@@ -1050,11 +1054,11 @@ function ShopTab({ s }: { s: AppState }) {
             ))}
             {s.products.length === 0 && <tr><td colSpan={5} className="muted">还没有商品。</td></tr>}
           </tbody>
-        </table>
+        </TableWrap>
       </div>
       <div className="card">
         <h2>积分流水（最近 20 条）</h2>
-        <table>
+        <TableWrap wide>
           <thead><tr><th>孩子</th><th>变动</th><th>原因</th><th>时间</th></tr></thead>
           <tbody>
             {[...s.ledger].slice(-20).reverse().map((e) => {
@@ -1070,7 +1074,7 @@ function ShopTab({ s }: { s: AppState }) {
             })}
             {s.ledger.length === 0 && <tr><td colSpan={4} className="muted">暂无流水。</td></tr>}
           </tbody>
-        </table>
+        </TableWrap>
       </div>
       <div className="card">
         <h2>手动奖励 / 扣分</h2>
@@ -1137,7 +1141,7 @@ function ApproveTab({ s }: { s: AppState }) {
       </div>
       <div className="card">
         <h2>最近处理</h2>
-        <table>
+        <TableWrap>
           <thead><tr><th>孩子</th><th>商品</th><th>学分</th><th>结果</th></tr></thead>
           <tbody>
             {decided.map((r) => {
@@ -1153,7 +1157,7 @@ function ApproveTab({ s }: { s: AppState }) {
             })}
             {decided.length === 0 && <tr><td colSpan={4} className="muted">暂无记录。</td></tr>}
           </tbody>
-        </table>
+        </TableWrap>
       </div>
     </div>
   )
@@ -1445,7 +1449,7 @@ function UsageCard({ rows, busy, err, onReload }: {
       <p className="muted" style={{ marginTop: 10 }}>
         按家庭 / 孩子区分次数，账号已脱敏；统计基于最近 500 条记录。免费额度 500 次/日、1 万次/90 天，可对照讯飞控制台核对。
       </p>
-      <table style={{ marginTop: 8 }}>
+      <TableWrap wide style={{ marginTop: 8 }}>
         <thead><tr><th>家庭 / 孩子</th><th>账号</th><th>次数</th><th>平均分</th><th>最近一次</th></tr></thead>
         <tbody>
           {list.map((g) => (
@@ -1461,7 +1465,7 @@ function UsageCard({ rows, busy, err, onReload }: {
             <tr><td colSpan={5} className="muted">暂无记录。孩子完成一次带评分的跟读后，这里会出现数据。</td></tr>
           )}
         </tbody>
-      </table>
+      </TableWrap>
       {err && <p className="err">{err}</p>}
     </div>
   )
@@ -1528,7 +1532,7 @@ function FamilyTab({ s }: { s: AppState }) {
         <p className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
           <b>翻卡方向</b>由家长按孩子设置，孩子端不能自己改：<b>英 → 中</b> 只出英文正面（适合还不认汉字的幼儿园孩子），翻面才看中文；<b>🎲 随机</b> 把「英→中 / 中→英」按卡混合（适合认识汉字、要练英文产出的孩子）。设置随家庭数据一起云同步，换设备后同样生效。
         </p>
-        <table>
+        <TableWrap wide>
           <thead><tr><th>孩子</th><th style={{ whiteSpace: 'nowrap' }}>翻卡方向</th><th>可学教材</th><th style={{ whiteSpace: 'nowrap' }}>可用 / 储蓄积分</th><th></th></tr></thead>
           <tbody>
             {s.kids.map((k) => {
@@ -1607,7 +1611,7 @@ function FamilyTab({ s }: { s: AppState }) {
               )
             })}
           </tbody>
-        </table>
+        </TableWrap>
         {editingKid && (() => {
           const k = s.kids.find((x) => x.id === editingKid)
           if (!k) return null

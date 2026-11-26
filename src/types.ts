@@ -151,6 +151,14 @@ export interface FollowRecord {
   entries: FollowEntry[]
 }
 
+/**
+ * 流水额度种类（积分体系 C1）：
+ * - ability ⭐ 能力星：只从掌握证据发放，不可消费；旧流水无此字段，一律按 coin 兼容
+ * - coin 🪙 成就币：任务行为发放，可消费
+ * - heart 💛 心意分：家长手动奖励，可消费但受周上限约束
+ */
+export type CreditKind = 'ability' | 'coin' | 'heart'
+
 export interface LedgerEntry {
   id: string
   kidId: string
@@ -158,6 +166,8 @@ export interface LedgerEntry {
   delta: number
   reason: string
   saved?: boolean
+  /** 缺省视为 coin（旧数据 / 云端旧包兼容）；能力星不可花 */
+  kind?: CreditKind
 }
 
 export interface Product {

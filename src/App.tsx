@@ -154,13 +154,14 @@ export default function App() {
     )
     : null
 
-  if (setup) return <>{diagBar}<FirstRun onDone={() => setSetup(false)} /></>
+  if (setup) return <>{diagBar}<div className="shell shell-setup"><FirstRun onDone={() => setSetup(false)} /></div></>
 
   if (view.role === 'parent') {
-    return <>{diagBar}<ParentApp onExit={() => setView({ role: 'select' })} /></>
+    // 家长端在宽屏放宽容器（表格 / 教材总览能铺开），孩子端保持窄列居中（专注学习不被拉宽）
+    return <>{diagBar}<div className="shell shell-parent"><ParentApp onExit={() => setView({ role: 'select' })} /></div></>
   }
   if (view.role === 'kid') {
-    return <>{diagBar}<KidApp kidId={view.kidId} onExit={() => setView({ role: 'select' })} /></>
+    return <>{diagBar}<div className="shell shell-kid"><KidApp kidId={view.kidId} onExit={() => setView({ role: 'select' })} /></div></>
   }
 
   const doParent = () => {
@@ -209,7 +210,7 @@ export default function App() {
           }}
         />
       )}
-      <div>
+      <div className="shell shell-select">
         <div className="topbar">
           <h1>🏠 {s.familyName} · 英语自学屋</h1>
           <span className="muted">阶段 1 · 翻卡 + 学分</span>

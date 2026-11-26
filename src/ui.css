@@ -22,8 +22,16 @@ body {
   color: var(--tx);
   font-size: 15px;
   line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
 }
-#root { max-width: 760px; margin: 0 auto; padding: 16px 16px 48px; }
+#root { width: 100%; }
+
+/* 页面容器：孩子端保持窄列居中（专注学习不被拉宽），家长端在宽屏放宽 */
+.shell { width: 100%; max-width: 760px; margin: 0 auto; padding: 16px 16px 48px; }
+.shell-kid { max-width: 720px; }
+.shell-select { max-width: 860px; }
+@media (min-width: 1100px) { .shell-parent { max-width: 1120px; } }
+@media (min-width: 1500px) { .shell-parent { max-width: 1340px; } }
 h1 { font-size: 20px; font-weight: 600; }
 h2 { font-size: 17px; font-weight: 600; margin-bottom: 10px; }
 button {
@@ -64,6 +72,10 @@ label { font-size: 13px; color: var(--tx2); display: block; margin: 10px 0 4px; 
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--tx2); font-weight: 500; font-size: 13px; }
+/* 表格横向滚动容器：窄屏下多列表格保持可读列宽，左右滑动查看，不把列压成竖排 */
+.table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-wrap > table { min-width: 100%; }
+.table-wrap.wide > table { min-width: 620px; }
 .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
 .tabs button { border-radius: 99px; padding: 7px 16px; }
 .tabs button.on { background: var(--purple); border-color: var(--purple); color: #fff; }
@@ -450,3 +462,97 @@ th { color: var(--tx2); font-weight: 500; font-size: 13px; }
 .seg-row { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .seg { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 4px 14px; font-size: 12px; cursor: pointer; }
 .seg.on { border-color: var(--purple); color: var(--purple); background: var(--purple-lt, #f2effc); }
+
+/* ============================================================
+   响应式适配：关键尺寸断点
+   · ≤ 900px  平板 / 小笔记本：栅格降到 2 列，表格可横向滚动
+   · ≤ 640px  手机：单手可用的紧凑排版（字小一点、按钮不挤、卡片不撑破）
+   · ≥1100px  桌面：家长端容器放宽，教材总览 / 关卡地图自动多列
+   ============================================================ */
+
+/* ---- 平板及以下：两列栅格 + 表格横向滚动 ---- */
+@media (max-width: 900px) {
+  .grid4 { grid-template-columns: repeat(2, 1fr); }
+  .kpi { grid-template-columns: repeat(2, 1fr); }
+  .score-live { grid-template-columns: repeat(2, 1fr); }
+  .unit-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  .stage-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+
+  th, td { padding: 8px 6px; }
+  .table-wrap.wide > table { min-width: 560px; }
+}
+
+/* ---- 手机 ---- */
+@media (max-width: 640px) {
+  body { font-size: 14px; }
+  .shell { padding: 12px 12px 40px; }
+  .card { padding: 14px; border-radius: 14px; margin-bottom: 12px; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 16px; }
+
+  /* 极窄屏下成对输入改成单列，避免输入框被压到无法输入 */
+  @media (max-width: 430px) {
+    .grid2 { grid-template-columns: 1fr; }
+  }
+  .grid4 { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .kpi { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .kpi-cell { padding: 10px 6px; }
+  .kpi-cell .num { font-size: 19px; }
+  .score-live { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .score-live b { font-size: 19px; }
+  .score-ghost b { font-size: 17px; }
+
+  .unit-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+  .stage-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+
+  /* 顶栏：标题 + 同步 + 退出 在窄屏换行，不互相挤掉 */
+  .topbar { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .tabs { gap: 5px; }
+  .tabs button { padding: 6px 12px; font-size: 13px; }
+
+  /* 任务卡：按钮换行到下一行，不压扁文字 */
+  .task-item { flex-wrap: wrap; gap: 10px; padding: 12px; }
+  .task-item .grow { flex: 1 1 60%; min-width: 0; }
+  .task-item button { flex: 0 0 auto; }
+
+  .role-card { padding: 20px 12px; }
+  .role-card .big { font-size: 32px; }
+
+  .seg button { min-width: 96px; padding: 8px 8px; font-size: 13px; }
+  .card-nav button { min-width: 76px; padding: 8px 10px; }
+  .modal { padding: 16px; border-radius: 16px; max-height: 90vh; }
+  .pin-panel { padding: 20px 16px; }
+
+  /* 学习卡片：字大一点更好读，但别撑破 */
+  .flash-card { padding: 32px 16px; min-height: 180px; margin: 12px 0; }
+  .flash-card .en { font-size: 26px; }
+  .flash-card .zh, .flash-card .zh.front-zh { font-size: 24px; }
+  .follow-card { padding: 22px 14px; min-height: 130px; }
+  .follow-card .en { font-size: 22px; }
+  .dict-num { font-size: 46px; }
+  .dict-hero { padding: 18px 12px; }
+  .score-big { font-size: 36px; }
+  .bars { height: 90px; }
+  .bar-val { font-size: 10px; }
+  .bars .bar-x { font-size: 9px; }
+
+  .earn-toast { font-size: 14px; padding: 9px 16px; top: 10px; }
+  .pk-word { min-width: 0; }
+  .legend { gap: 8px; font-size: 11px; }
+  table { font-size: 13px; }
+  th, td { padding: 7px 5px; }
+}
+
+/* ---- 触摸设备：去掉 hover 位移，避免点击后元素错位 ---- */
+@media (hover: none) {
+  .unit-card:hover, .role-card:hover { transform: none; }
+}
+
+/* ---- 宽屏：家长端报告页多孩子并排 ---- */
+@media (min-width: 1100px) {
+  .report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 0 16px; align-items: start; }
+  .report-grid > .card { margin-bottom: 14px; }
+}
+@media (min-width: 1500px) {
+  .report-grid { grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); }
+}

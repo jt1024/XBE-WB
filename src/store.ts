@@ -1,4 +1,4 @@
-import { AppState, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
+import { AppState, CreditKind, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
 import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId } from './textbook'
 import { LEARNING_KEYS, mergeLearningValue, contentRowKey } from './syncMerge'
 
@@ -380,13 +380,32 @@ export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
   return log
 }
 
+/** 单条流水的额度种类：旧数据无 kind 一律按成就币，保证历史余额一分不变 */
+export function kindOf(e: LedgerEntry): CreditKind {
+  return e.kind === 'ability' || e.kind === 'heart' ? e.kind : 'coin'
+}
+
 /**
- * 统一可用额口径（批次0）：total - saved - 待审批兑换。
+ * 三本账拆分（C1 结构层）：能力星 / 成就币 / 心意分各自累计。
+ * 旧流水无 kind → 全部归入 coin，因此余额与上线前完全一致。
+ */
+export function creditBreakdown(s: AppState, kidId: string): { ability: number; coin: number; heart: number } {
+  const out = { ability: 0, coin: 0, heart: 0 }
+  for (const e of s.ledger) {
+    if (e.kidId !== kidId) continue
+    out[kindOf(e)] += e.delta
+  }
+  return out
+}
+
+/**
+ * 统一可用额口径（批次0 → C1）：可花额度 - 储蓄 - 待审批兑换。
+ * C1 起能力星 ⭐ 不可消费，从可花额中剔除；旧流水都归 coin，故现有口径不变。
  * excludeRedemptionId 用于审批时排除本笔自身，避免「本笔还没批就先占用自己」。
  * 不在这里钳位——调用方 decide() 需要拿未钳位值与 cost 比较。
  */
 export function availableOf(s: AppState, kidId: string, excludeRedemptionId?: string): number {
-  const entries = s.ledger.filter((e) => e.kidId === kidId)
+  const entries = s.ledger.filter((e) => e.kidId === kidId && kindOf(e) !== 'ability')
   const total = entries.reduce((a, e) => a + e.delta, 0)
   const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
   const pending = s.redemptions
@@ -395,17 +414,54 @@ export function availableOf(s: AppState, kidId: string, excludeRedemptionId?: st
   return total - saved - pending
 }
 
+/**
+ * 余额快照。total 仍是三本账总和（含不可花的能力星，供 HUD 显示总成长），
+ * spendable 只含可消费额度，与兑换口径一致。旧数据下 total/spendable 与 C1 前完全相同。
+ */
 export function balanceOf(s: AppState, kidId: string): { total: number; saved: number; spendable: number } {
   const entries = s.ledger.filter((e) => e.kidId === kidId)
   const total = entries.reduce((a, e) => a + e.delta, 0)
-  const saved = entries.filter((e) => e.saved).reduce((a, e) => a + e.delta, 0)
+  const saved = entries.filter((e) => e.saved && kindOf(e) !== 'ability').reduce((a, e) => a + e.delta, 0)
   return { total, saved, spendable: Math.max(0, availableOf(s, kidId)) }
 }
 
-export function addCredits(s: AppState, kidId: string, delta: number, reason: string, saved = false) {
-  const entry: LedgerEntry = { id: uid(), kidId, ts: Date.now(), delta, reason, saved }
+/** kind 默认 coin：现有所有发分点不改一行即为成就币；C2 起能力星显式传 'ability' */
+export function addCredits(s: AppState, kidId: string, delta: number, reason: string, saved = false, kind: CreditKind = 'coin') {
+  const entry: LedgerEntry = { id: uid(), kidId, ts: Date.now(), delta, reason, saved, kind }
   s.ledger.push(entry)
 }
+
+/**
+ * 能力星等级表（拍板数值）：0/20/50/100/200/350/550/800，8 级、只升不降。
+ * 用累计能力星（含负分扣减后的净值）判定；常量不放 Settings，避免多设备字段冲突。
+ */
+export const ABILITY_LEVELS = [
+  { level: 1, name: '学徒', min: 0 },
+  { level: 2, name: '识字', min: 20 },
+  { level: 3, name: '熟手', min: 50 },
+  { level: 4, name: '熟语', min: 100 },
+  { level: 5, name: '精通', min: 200 },
+  { level: 6, name: '达人', min: 350 },
+  { level: 7, name: '大师', min: 550 },
+  { level: 8, name: '宗师', min: 800 },
+] as const
+
+/** 由累计能力星求等级与距下一级进度，供 C3 HUD 用；星为负时按 0 处理 */
+export function abilityLevelOf(stars: number): { level: number; name: string; min: number; next: number | null; progress: number } {
+  const v = Math.max(0, stars)
+  let i = 0
+  for (let j = ABILITY_LEVELS.length - 1; j >= 0; j--) {
+    if (v >= ABILITY_LEVELS[j].min) { i = j; break }
+  }
+  const cur = ABILITY_LEVELS[i]
+  const next = i + 1 < ABILITY_LEVELS.length ? ABILITY_LEVELS[i + 1] : null
+  const progress = next ? Math.min(1, Math.max(0, (v - cur.min) / (next.min - cur.min))) : 1
+  return { level: cur.level, name: cur.name, min: cur.min, next: next?.min ?? null, progress }
+}
+
+/** 心意分面值枚举与周上限（拍板）：自由输入必然通胀，C2/C3 UI 用枚举而非输入框 */
+export const HEART_VALUES = [1, 3, 5, 10, -5] as const
+export const HEART_WEEKLY_CAP = 30
 
 export function streakOf(s: AppState, kidId: string): number {
   let streak = 0

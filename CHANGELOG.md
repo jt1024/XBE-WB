@@ -78,3 +78,12 @@
 - **回归**：`smoke-unit.mjs` 扩断言约 20 项（availableOf 排除本笔 / 钳位一致、completeTask 幂等与 delta-dayTotal 自洽、可配字段回落与生效、awardSprintCredits 用可配学分且幂等）；新增 `smoke-credit.mjs` 浏览器接线冒烟 13 项（手动奖励写入 ledger / 理由必填拦截 / 可配字段 UI / 报告今日学分 / 孩子端轻提示文案）。`npm test` **33/33 全绿**、`tsc -b` 通过、`npm run build` 393.52 kB；学分商店 6 规则字段 + 底部奖励卡片、孩子端轻提示均截图目视验收通过。回归重绘的 9 张 `docs/shot-*.png` 随本次一并归档。
 - **发布方式**：沿用静态托管（`npm run build` → 复制 dist 到临时 `site/` → `python3 -m http.server 3000 --bind 0.0.0.0 --directory site`，`language=static`、`port:3000`、复用 appId、链接不变）；因 HEAD 变化重新构建，`window.__BUILD__.commit` 与本次提交一致。
 - **发布后不再 commit**，避免再次出现 HEAD 与线上构建清单不一致。
+
+## 2026-11-26 14:40 · 第十七次发布（release-20261126-1440）
+
+- **性质**：两批改动一并上线——① 用户 11-20 指令的**响应式适配**（直接改代码，此前本地完成未发布）；② 积分体系重新设计的 **C1 结构层**（用户 11-26 对方案 8 条全部拍板，按第 7 条分 C1/C2/C3 三批、每批单独回归 + 发布）。C2 规则层 / C3 呈现层**未动**。
+- **响应式适配**（详见需求文档 §10.15）：根因是 `#root` 写死 `max-width:760px`，1920px 屏两侧各空 580px。改为按角色分容器：`.shell-parent` 宽屏 1120px（≥1100）/ 1340px（≥1500），`.shell-kid` 始终 720px（翻卡专注学习不拉宽），`.shell-select` 860px。断点：≤900px 栅格降 2 列 + 表格滚动、≤640px 手机紧凑、≤430px `.grid2` 单列、≥1100px 报告页多孩子并排（`.report-grid` 纯 CSS）。10 处表格统一包 `src/TableWrap.tsx` 真实滚动容器（`<table>` 不能只靠 `display:block`，会把列压成竖排）。新增 `smoke-responsive.mjs` 16 项断言（375/768/1280/1920 四档无横向溢出、单元格宽度、容器宽度、报告并排）。
+- **C1 结构层**（详见 `docs/积分体系设计方案.md` 与需求文档 §10.16）：`LedgerEntry` 加可选 `kind: 'ability'|'coin'|'heart'`，旧流水无字段一律归 `coin` → **历史余额与口径一分不变**；`addCredits` 加第 6 个可选参数 `kind`（默认 coin，现有发分点零改动）；新增 `creditBreakdown()` 三本账拆分、`kindOf()` 兼容助手；`availableOf`/`balanceOf.spendable` **排除能力星**（能力星不可消费），`balanceOf.total` 仍含全部三类供 HUD；家长手动奖励显式归 `heart`（仍可花，余额不变）；导出 `ABILITY_LEVELS`（8 级 0/20/50/100/200/350/550/800）、`abilityLevelOf()`、`HEART_VALUES=[1,3,5,10,-5]`、`HEART_WEEKLY_CAP=30`。等级表与面值枚举用模块常量**不放 Settings**，避免扩大 syncMerge 字段冲突面（C3 HUD 直接用常量）。
+- **同步口径更正**：方案原文写「C1 需在 syncMerge 学习域登记行指纹」，核查后不适用——ledger 属学习域，用 `id` 做行键、整键哈希 + 行级并集，新增字段自动进哈希，无需登记行指纹（那是内容域 kids/plans 等才需要的）。
+- **回归**：`smoke-unit.mjs` 新增 C1 共 19 项断言（kind 缺省兼容、三本账拆分、能力星不可花/不可存、旧数据余额不变、等级表 8 级阈值与进度、心意分枚举与周上限）；`npm test` **34/34 全绿**、`tsc -b` 通过、`npm run build` 通过。
+- **发布方式**：沿用静态托管（新 HEAD 重新 build → 临时 `site/` → 端口写死 3000 → 复用 appId、链接不变）。**发布后不再 commit**，校验记录与日志留到下次发布前归档。

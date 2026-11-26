@@ -26,6 +26,7 @@ const store = await import(pathToFileURL(bundle).href)
 const {
   normalizeAnswer, balanceOf, availableOf, recordSprintExposure, ensureLog,
   completeTask, streakDaysOf, sprintUnitCreditOf, awardSprintCredits,
+  kindOf, creditBreakdown, addCredits, abilityLevelOf, ABILITY_LEVELS, HEART_VALUES, HEART_WEEKLY_CAP,
 } = store
 
 const KID = 'k1'
@@ -161,6 +162,39 @@ const spState = {
 const earned = awardSprintCredits(spState, { id: 'sp1', kidId: KID, textbookId: 'jkj-gz-g5a-en', unitNames: ['Unit 1'] })
 check('awardSprintCredits 用可配学分发分 =15', earned === 15 && spState.ledger[0].delta === 15)
 check('awardSprintCredits 幂等：同单元再发 =0', awardSprintCredits(spState, { id: 'sp1', kidId: KID, textbookId: 'jkj-gz-g5a-en', unitNames: ['Unit 1'] }) === 0)
+
+// ---- C1 结构层：三额度拆分，旧数据兼容 ----
+check('C1 旧流水无 kind 归 coin', kindOf({ delta: 5 }) === 'coin')
+check('C1 显式 ability / heart 保留', kindOf({ kind: 'ability' }) === 'ability' && kindOf({ kind: 'heart' }) === 'heart')
+
+const c1s = { ledger: [], redemptions: [] }
+addCredits(c1s, KID, 10, '任务', false)                       // coin（默认）
+addCredits(c1s, KID, 3, '听写全对', false, 'ability')          // ability 星
+addCredits(c1s, KID, 5, '家长奖励', false, 'heart')            // heart
+const bd = creditBreakdown(c1s, KID)
+check('C1 三本账拆分正确 10/3/5', bd.coin === 10 && bd.ability === 3 && bd.heart === 5)
+check('C1 balanceOf.total 含全部三类 =18', balanceOf(c1s, KID).total === 18)
+check('C1 spendable 排除能力星 =15', balanceOf(c1s, KID).spendable === 15)
+check('C1 availableOf 排除能力星 =15', availableOf(c1s, KID) === 15)
+// 储蓄罐只能存可花额度：能力星存进去也不该增加储蓄 / 减少可用
+c1s.ledger.push({ id: 'sv', kidId: KID, ts: 1, delta: 2, reason: '存星', saved: true, kind: 'ability' })
+check('C1 能力星进储蓄不计入 saved', balanceOf(c1s, KID).saved === 0)
+check('C1 能力星进储蓄不减 spendable', availableOf(c1s, KID) === 15)
+// 旧数据整包：所有条目无 kind → 余额与 C1 前完全一致
+const legacy = { ledger: [{ id: 'a', kidId: KID, ts: 1, delta: 10, reason: '旧任务' }, { id: 'b', kidId: KID, ts: 2, delta: -4, reason: '旧兑换' }], redemptions: [] }
+check('C1 旧数据 total 不变 =6', balanceOf(legacy, KID).total === 6)
+check('C1 旧数据 spendable 不变 =6', availableOf(legacy, KID) === 6)
+check('C1 旧数据三本账全归 coin', (() => { const b = creditBreakdown(legacy, KID); return b.coin === 6 && b.ability === 0 && b.heart === 0 })())
+
+// ---- C1 等级表与面值枚举（拍板数值）----
+check('C1 等级表 8 级且阈值 0/20/50/100/200/350/550/800', ABILITY_LEVELS.length === 8 && ABILITY_LEVELS.map((l) => l.min).join(',') === '0,20,50,100,200,350,550,800')
+check('C1 等级 L1 学徒 @0', abilityLevelOf(0).level === 1 && abilityLevelOf(0).name === '学徒')
+check('C1 等级 L5 精通 @200', abilityLevelOf(200).level === 5 && abilityLevelOf(200).name === '精通')
+check('C1 等级 L8 宗师 @800', abilityLevelOf(800).level === 8 && abilityLevelOf(800).next === null)
+check('C1 等级负分按 0 不降级', abilityLevelOf(-5).level === 1)
+check('C1 等级进度 50 星在 L3 起点', abilityLevelOf(50).level === 3 && abilityLevelOf(50).progress === 0)
+check('C1 心意分面值枚举含 1/3/5/10/-5', HEART_VALUES.join(',') === '1,3,5,10,-5')
+check('C1 心意分周上限 30', HEART_WEEKLY_CAP === 30)
 
 if (failed) {
   console.error(`smoke-unit 失败 ${failed} 项`)
