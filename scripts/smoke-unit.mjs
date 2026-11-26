@@ -8,6 +8,7 @@ const dir = join(fileURLToPath(import.meta.url), '..')
 const root = join(dir, '..')
 const bundle = join(dir, '.tmp-store-bundle.mjs')
 const viewBundle = join(dir, '.tmp-view-bundle.mjs')
+const growthBundle = join(dir, '.tmp-growth-bundle.mjs')
 
 try {
   await build({
@@ -26,6 +27,14 @@ try {
     outfile: viewBundle,
     logLevel: 'error',
   })
+  await build({
+    entryPoints: [join(root, 'src', 'growth.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: growthBundle,
+    logLevel: 'error',
+  })
 } catch (e) {
   console.error('esbuild 打包纯函数模块失败:', e?.message ?? e)
   process.exit(1)
@@ -33,12 +42,15 @@ try {
 
 const store = await import(pathToFileURL(bundle).href)
 const view = await import(pathToFileURL(viewBundle).href)
+const growth = await import(pathToFileURL(growthBundle).href)
 const {
   normalizeAnswer, balanceOf, availableOf, recordSprintExposure, ensureLog,
   completeTask, streakDaysOf, sprintUnitCreditOf, awardSprintCredits,
   kindOf, creditBreakdown, addCredits, abilityLevelOf, ABILITY_LEVELS, HEART_VALUES, HEART_WEEKLY_CAP,
   ABILITY_REWARD, abilityPenaltyToday, rewardReviewStar, rewardFollowStar, heartWeeklyUsed, heartGrantError,
   dayOffKey, isDayOff, setDayOff, streakOf, FULL_ATTENDANCE_BONUS,
+  defaultState, stageOfTextbook, stageOfKid, dailyTargetOf, reviewTargetOf, STAGE_TARGETS,
+  revokeHeart, heartReversalError, HEART_REVERSE_WINDOW_MS, requestBadge, confirmBadge, resetBadge, badgeRowId, fmtDate, addParentFollow,
 } = store
 
 const KID = 'k1'
@@ -311,6 +323,68 @@ check('C3 家庭目标 days 本周进度 =1', familyGoalProgress(c3s, { kind: 'd
 check('C3 家庭目标 words 本周进度 =1', familyGoalProgress(c3s, { kind: 'words', target: 5, reward: '' }).current === 1)
 check('C3 家庭目标 stars 只算正向能力星 =1', familyGoalProgress(c3s, { kind: 'stars', target: 5, reward: '' }).current === 1)
 check('C3 家庭目标达成判定与封顶 100%', familyGoalProgress(c3s, { kind: 'days', target: 1, reward: '' }).done && familyGoalProgress(c3s, { kind: 'days', target: 1, reward: '' }).pct === 100)
+
+// 11-26 词量双轨：学段默认表 + 派生 dailyTarget + 复习缓冲
+const ts0 = defaultState()
+ts0.kids = [{ id: KID, name: '小达', avatar: '🐱', pin: '', activeTextbookId: 'jkj-gz-g5a-en' }]
+check('词量学段识别：幼儿园大班 → preschool，雅思 → exam，未知 → legacy',
+  stageOfTextbook('home-gz-k3a-en') === 'preschool' && stageOfTextbook('ielts-tech-science-en') === 'exam' && stageOfTextbook('nope') === 'legacy')
+check('词量默认走学段表（五上 = 新5/复习5/跟读3/听写2）',
+  dailyTargetOf(ts0, KID).source === 'stage' && dailyTargetOf(ts0, KID).newWords === 5 && dailyTargetOf(ts0, KID).dictationWords === 2)
+check('词量学段默认值与常量表一致', STAGE_TARGETS.preschool.newWords === 3 && STAGE_TARGETS['primary-low'].newWords === 4 && STAGE_TARGETS.exam.newWords === 8)
+ts0.plans = [{ kidId: KID, ...{ newWords: 9, reviewWords: 7, dictationWords: 1, dictationRepeats: 2, playIntervalSec: 15, followCount: 4, dialogMinutes: 5 }, manual: true }]
+check('家长手工值锁定后覆盖学段默认', dailyTargetOf(ts0, KID).source === 'parent' && dailyTargetOf(ts0, KID).newWords === 9 && dailyTargetOf(ts0, KID).dictationWords === 1)
+const dueState = { ...ts0, units: [{ id: 'u1', name: 'Unit 1' }],
+  items: Array.from({ length: 30 }, (_, i) => ({ id: 'p' + i, unitId: 'u1', type: 'word', en: 'p' + i, zh: '测试', createdAt: 0 })),
+  progress: Array.from({ length: 30 }, (_, i) => mkProg('p' + i, Date.now() - 86400000)) }
+check('复习缓冲：无积压按目标 7，积压 30 个只给 7+3=10 不爆量',
+  reviewTargetOf(ts0, KID) === 7 && reviewTargetOf(dueState, KID) === 10)
+check('复习目标为 0 时不安排复习', reviewTargetOf(ts0, KID, 0) === 0)
+
+// 11-26 补做：心意分 24h 撤销（只增不改，带 reversalOf 留痕）
+const hs = defaultState()
+hs.kids = [{ id: KID, name: '小达', avatar: '🐱', pin: '' }]
+hs.ledger = [{ id: 'h1', kidId: KID, ts: Date.now(), delta: 10, reason: '家长奖励：整理书桌', kind: 'heart' }]
+check('心意分 24h 撤销：写负值新流水并标记 reversalOf，原笔保留',
+  revokeHeart(hs, KID, 'h1') === null && hs.ledger.length === 2 && hs.ledger[1].delta === -10 && hs.ledger[1].reversalOf === 'h1')
+check('同一笔心意分不能撤销两次', (heartReversalError(hs, KID, 'h1') ?? '').includes('已经撤销'))
+const hsOld = { ...hs, ledger: [{ ...hs.ledger[0], id: 'h2', ts: Date.now() - HEART_REVERSE_WINDOW_MS - 1000 }] }
+check('超过 24h 的心意分拒绝撤销', (heartReversalError(hsOld, KID, 'h2') ?? '').includes('24 小时'))
+
+// 11-26 补做：习惯徽章自评 + 家长确认，挑战徽章可重置
+const bs = defaultState()
+bs.kids = [{ id: KID, name: '小达', avatar: '🐱', pin: '' }]
+bs.logs = Array.from({ length: 7 }, (_, i) => {
+  const d = new Date(); d.setDate(d.getDate() - i)
+  return { kidId: KID, date: fmtDate(d), tasks: [], creditsEarned: 0, allDone: false, achieved: true }
+})
+bs.follows = Array.from({ length: 5 }, (_, i) => {
+  const d = new Date(); d.setDate(d.getDate() - i)
+  return { id: 'f' + i, kidId: KID, date: fmtDate(d), ts: d.getTime(), entries: [{ itemId: 'i1', score: 90 }] }
+})
+bs.progress = Array.from({ length: 100 }, (_, i) => mkProg('b' + i, 0))
+const habitBefore = badgesOf(bs, KID).find((b) => b.id === 'habit7')
+check('习惯徽章达成但可申请（available）', habitBefore?.kind === 'habit' && habitBefore.status === 'available')
+requestBadge(bs, KID, 'habit7')
+check('孩子自评后进入待确认（pending）', badgesOf(bs, KID).find((b) => b.id === 'habit7')?.status === 'pending')
+confirmBadge(bs, KID, 'habit7')
+check('家长确认后习惯徽章点亮（earned）', badgesOf(bs, KID).find((b) => b.id === 'habit7')?.status === 'earned')
+check('挑战徽章达成即亮', badgesOf(bs, KID).find((b) => b.id === 'challenge100')?.status === 'earned')
+resetBadge(bs, KID, 'challenge100')
+check('家长重置后挑战徽章回归可再挑战', badgesOf(bs, KID).find((b) => b.id === 'challenge100')?.status === 'available')
+check('徽章行键固定 kidId|code，不用随机 uid', badgeRowId(KID, 'habit7') === KID + '|habit7')
+
+// 11-26 拍板：亲子同词挑战只做两人对比，不进家庭榜、不发学分
+const pcs = defaultState()
+pcs.kids = [{ id: KID, name: '小达', avatar: '🐱', pin: '' }]
+pcs.items = [{ id: 'i1', unitId: 'u1', type: 'word', en: 'apple', zh: '苹果', createdAt: 0 }]
+addParentFollow(pcs, KID, 'i1', 'apple', 88)
+addParentFollow(pcs, KID, 'i1', 'apple', 92)
+pcs.follows = [{ id: 'f1', kidId: KID, date: '2026-11-26', ts: Date.now(), entries: [{ itemId: 'i1', selfScore: 3, score: 70 }] }]
+const challenges = growth.parentChallengeRows(pcs, KID)
+check('亲子挑战取家长最好成绩、与自己最好成绩并排', challenges.length === 1 && challenges[0].parentBest === 92 && challenges[0].kidBest === 70)
+check('亲子挑战成绩不进家庭内榜', growth.familyBoard(pcs).length === 0)
+check('亲子挑战不写孩子跟读流水、不写账本', pcs.follows.length === 1 && pcs.ledger.length === 0)
 
 if (failed) {
   console.error(`smoke-unit 失败 ${failed} 项`)

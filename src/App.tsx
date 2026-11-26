@@ -298,6 +298,8 @@ function InitForm({ onDone, onRestore }: { onDone: () => void; onRestore: () => 
   const [kidName, setKidName] = useState('')
   const [avatar, setAvatar] = useState(AVATARS[0])
   const [kidPin, setKidPin] = useState('')
+  // 11-26 拍板：不改全局默认（仍 en2zh），初始化时按孩子问一次识字情况
+  const [kidLiteracy, setKidLiteracy] = useState<'no' | 'yes'>('no')
 
   const submit = () => {
     if (!/^\d{4,6}$/.test(pin) || pin !== pin2) {
@@ -319,6 +321,7 @@ function InitForm({ onDone, onRestore }: { onDone: () => void; onRestore: () => 
       const newKid = {
         id: uid(), name: kidName.trim(), avatar, pin: kidPin,
         textbookIds: TEXTBOOK_DEFS.map((t) => t.id), activeTextbookId: DEFAULT_TEXTBOOK_ID,
+        flashMode: (kidLiteracy === 'yes' ? 'random' : 'en2zh') as Kid['flashMode'],
       }
       d.kids.push(newKid)
       d.plans.push({ kidId: newKid.id, ...DEFAULT_PLAN })
@@ -339,6 +342,12 @@ function InitForm({ onDone, onRestore }: { onDone: () => void; onRestore: () => 
       <h2 style={{ marginTop: 22 }}>添加第一个孩子</h2>
       <label>孩子昵称</label>
       <input value={kidName} onChange={(e) => setKidName(e.target.value)} placeholder="如：Tad" />
+      <label>这个孩子认汉字吗？</label>
+      <select aria-label="孩子认汉字吗" value={kidLiteracy} onChange={(e) => setKidLiteracy(e.target.value as 'no' | 'yes')}>
+        <option value="no">还不认字 —— 只出英文，翻面看中文</option>
+        <option value="yes">认字 —— 中英 / 英中随机混合</option>
+      </select>
+      <p className="muted">随时可在「家庭设置 → 家庭成员 → 翻卡方向」改，设置随家庭数据同步。</p>
       <label>头像</label>
       <div className="avatar-pick">
         {AVATARS.map((a) => (

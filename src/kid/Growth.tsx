@@ -1,13 +1,14 @@
 import { AppState, Kid } from '../types'
 import { TEXTBOOK_DEFS, textbookById } from '../textbook'
-import { familyBoard, bestCurve, unitStages, activeTextbookId } from '../growth'
+import { familyBoard, bestCurve, unitStages, activeTextbookId, parentChallengeRows } from '../growth'
 import { badgesOf, abilityByUnit, familyGoalProgress, GOAL_KIND_LABEL } from '../creditsView'
-import { creditBreakdown } from '../store'
+import { creditBreakdown, update, requestBadge } from '../store'
 
 /** P2 低成本四项里的三项：家庭内榜 / 个人最佳曲线 / 单元闯关地图（全部纯本机数据） */
 export default function GrowthTab({ s, kid }: { s: AppState; kid: Kid }) {
   const def = textbookById(activeTextbookId(kid)) ?? TEXTBOOK_DEFS[0]
   const board = familyBoard(s)
+  const challenges = parentChallengeRows(s, kid.id)
   const curve = bestCurve(s, kid.id)
   const stages = unitStages(s, kid.id, def.id)
   const cleared = stages.filter((x) => x.cleared).length
@@ -33,9 +34,15 @@ export default function GrowthTab({ s, kid }: { s: AppState; kid: Kid }) {
           <div className="badge-wall">
             {badges.map((b) => (
               <div key={b.id} className="badge-item" title={b.desc}>
-                <div className="badge-icon">{b.icon}</div>
+                <div className="badge-icon">{b.status === 'earned' ? b.icon : '🔒'}</div>
                 <b>{b.title}</b>
                 <span className="muted">{b.desc}</span>
+                {b.kind === 'habit' && b.status !== 'earned' && (
+                  b.status === 'pending'
+                    ? <span className="chip amber" style={{ fontSize: 11 }}>等家长确认</span>
+                    : <button className="ghost" style={{ fontSize: 11 }} onClick={() => update((d) => requestBadge(d, kid.id, b.id))}>我做到了 · 请确认</button>
+                )}
+                {b.kind === 'challenge' && b.status === 'available' && <span className="chip amber" style={{ fontSize: 11 }}>重新挑战中</span>}
               </div>
             ))}
           </div>
@@ -78,6 +85,29 @@ export default function GrowthTab({ s, kid }: { s: AppState; kid: Kid }) {
                 <b>{u.unit}</b>
                 <span className="muted">{u.count} 次</span>
                 <span className={u.stars < 0 ? 'star-val minus' : 'star-val'}>{u.stars > 0 ? '+' : ''}{u.stars} ⭐</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>👨‍👩‍👧 亲子同词挑战</h2>
+          <span className="chip">只对比，不排名</span>
+        </div>
+        <p className="muted">家长和孩子线下各读同一个词，家长在「学习报告」里登记自己的分数。这里只把两人的成绩并排放在一起，不进家庭榜、不发学分。</p>
+        {challenges.length === 0 ? (
+          <div className="empty-note">还没有挑战记录。请家长在学习报告里选一个学过的词登记分数。</div>
+        ) : (
+          <div className="pk-list">
+            {challenges.map((c) => (
+              <div className="pk-row" key={c.itemId}>
+                <div className="pk-word"><b>{c.en}</b></div>
+                <div className="pk-scores">
+                  <span className="pk-score">你 <b>{c.kidBest ?? '—'}</b>{c.kidBest == null && <span className="muted"> · 还没读过</span>}</span>
+                  <span className="pk-score">家长 <b>{c.parentBest}</b></span>
+                </div>
               </div>
             ))}
           </div>

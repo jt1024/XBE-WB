@@ -15,7 +15,7 @@ import { AppState } from './types'
  * 6964 条词条复制成两套。这里一律用业务键（单元名 / 单元名+英文+来源 / 商品名），
  * 并且把 unitId 这类随机引用统一重映射到最终 units 的 id，避免孤儿词条。
  */
-export const LEARNING_KEYS: (keyof AppState)[] = ['logs', 'progress', 'ledger', 'dictations', 'follows', 'sprints', 'sprintRewards', 'sprintStarRewards', 'daysOff', 'redemptions']
+export const LEARNING_KEYS: (keyof AppState)[] = ['logs', 'progress', 'ledger', 'dictations', 'follows', 'sprints', 'sprintRewards', 'sprintStarRewards', 'daysOff', 'badges', 'parentFollows', 'redemptions']
 export const CONTENT_KEYS: (keyof AppState)[] = ['version', 'familyName', 'parentPin', 'kids', 'units', 'items', 'plans', 'products', 'settings']
 export const ALL_SYNC_KEYS: (keyof AppState)[] = [...CONTENT_KEYS, ...LEARNING_KEYS]
 
@@ -28,7 +28,7 @@ export const CONTENT_FIELD_KEYS = ['settings'] as const
 export const KEY_LABEL: Partial<Record<keyof AppState, string>> = {
   logs: '每日打卡记录', progress: '学习进度', ledger: '学分账本', dictations: '听写记录',
   follows: '跟读记录', sprints: '单元挑战', sprintRewards: '挑战发分标记',
-  sprintStarRewards: '挑战能力星标记', daysOff: '请假标记', redemptions: '兑换申请',
+  sprintStarRewards: '挑战能力星标记', daysOff: '请假标记', badges: '徽章确认记录', parentFollows: '亲子挑战成绩', redemptions: '兑换申请',
   familyName: '家庭名称', parentPin: '家长 PIN', kids: '孩子档案', units: '单元', items: '词条',
   plans: '学习计划', products: '商品', settings: '积分规则', version: '数据版本',
 }
@@ -74,10 +74,10 @@ function normalizedRow(key: string, row: unknown, state: AppState): unknown {
     return { name: r.name, avatar: r.avatar, pin: r.pin, textbookIds: r.textbookIds, activeTextbookId: r.activeTextbookId, activeUnit: r.activeUnit, flashMode: r.flashMode, abilityPenalty: r.abilityPenalty, streakEnabled: r.streakEnabled }
   }
   if (key === 'products') {
-    return { name: r.name, cost: r.cost, tier: r.tier, stock: r.stock, active: r.active }
+    return { name: r.name, cost: r.cost, tier: r.tier, stock: r.stock, active: r.active, validDays: r.validDays }
   }
   if (key === 'plans') {
-    return { newWords: r.newWords, reviewWords: r.reviewWords, dictationWords: r.dictationWords, dictationRepeats: r.dictationRepeats, playIntervalSec: r.playIntervalSec, followCount: r.followCount, dialogMinutes: r.dialogMinutes }
+    return { newWords: r.newWords, reviewWords: r.reviewWords, dictationWords: r.dictationWords, dictationRepeats: r.dictationRepeats, playIntervalSec: r.playIntervalSec, followCount: r.followCount, dialogMinutes: r.dialogMinutes, manual: r.manual }
   }
   return r
 }

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
-import { AppState, DayTask, DictationEntry, FlashMode, FollowEntry, Item, ItemProgress, ItemType, Kid, Redemption, TaskKey, Tier, UnitSprint } from '../types'
+import { AppState, DayTask, DictationEntry, FlashMode, FollowEntry, Item, ItemProgress, ItemType, Kid, Product, Redemption, TaskKey, Tier, UnitSprint } from '../types'
 import {
-  getState, subscribe, update, uid, today, ensureLog, balanceOf, streakOf, getLog, dueCount,
+  getState, subscribe, update, uid, today, ensureLog, balanceOf, availableOf, streakOf, getLog, dueCount,
   pickLearnItems, pickReviewItems, pickDictationItems, pickFollowItems, recordAnswer, recordDictation,
-  recordFollow, completeTask, planOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
+  recordFollow, completeTask, planOf, dailyTargetOf, reviewTargetOf, taskLabel, normalizeAnswer, addCredits, snapshotProgress, restoreProgress,
   itemsForUnits, recordSprintExposure, upsertSprint, removeSprint,
   sprintUnitCreditOf, sprintRewardKey, sprintRewardedUnits, awardSprintCredits,
   rewardReviewStar, rewardFollowStar, setDayOff, isDayOff,
@@ -89,7 +89,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
   }
   const date = today()
   const log = getLog(s, kid.id, date)
-  const plan = planOf(s, kid.id)
+  const plan = dailyTargetOf(s, kid.id)
   const balance = balanceOf(s, kid.id)
   const streak = streakOf(s, kid.id)
   const due = dueCount(s, kid.id)
@@ -108,7 +108,10 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
     if (plan.dictationWords > 0) wanted.push('dictation')
     const base = log ? log.tasks.map((t) => ({ ...t })) : []
     for (const key of wanted) {
-      if (!base.some((t) => t.key === key)) base.push({ key, label: taskLabel(key, plan), done: false })
+      if (!base.some((t) => t.key === key)) {
+        const labelPlan = key === 'review' ? { ...plan, reviewWords: reviewTargetOf(s, kid.id, plan.reviewWords) } : plan
+        base.push({ key, label: taskLabel(key, labelPlan), done: false })
+      }
     }
     return base
   }, [log, plan.newWords, plan.reviewWords, plan.dictationWords])
@@ -117,7 +120,7 @@ function KidHome({ s, kid }: { s: AppState; kid: Kid }) {
     const items = key === 'learn'
       ? pickLearnItems(s, kid.id, plan.newWords)
       : key === 'review'
-        ? pickReviewItems(s, kid.id, plan.reviewWords)
+        ? pickReviewItems(s, kid.id, reviewTargetOf(s, kid.id, plan.reviewWords))
         : key === 'follow'
           ? pickFollowItems(s, kid.id, plan.followCount)
           : pickDictationItems(s, kid.id, plan.dictationWords)
@@ -1316,16 +1319,36 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
     })
   }
 
-  const redeem = (p: { id: string; name: string; cost: number }) => {
+  const redeem = (p: Product) => {
     if (b.spendable < p.cost) {
       window.alert(`还差 ${p.cost - b.spendable} 分哦，继续加油！`)
       return
     }
-    if (!window.confirm(`用 ${p.cost} 学分兑换「${p.name}」？家长批准后扣分。`)) return
+    // C3 补做：即时层申请即到账，其余两层仍走家长审批
+    const instant = p.tier === 'instant'
+    if (p.stock <= 0) { window.alert('这件暂时没库存了。'); return }
+    if (!window.confirm(instant
+      ? `用 ${p.cost} 学分兑换「${p.name}」？即时奖品会马上到账。`
+      : `用 ${p.cost} 学分兑换「${p.name}」？家长批准后扣分。`)) return
+    let done = false
     update((d) => {
-      d.redemptions.push({ id: uid(), kidId: kid.id, productId: p.id, productName: p.name, cost: p.cost, ts: Date.now(), status: 'pending' } as Redemption)
+      if (availableOf(d, kid.id) < p.cost) return
+      const prod = d.products.find((x) => x.id === p.id)
+      if (!prod || prod.stock <= 0) return
+      const now = Date.now()
+      const r: Redemption = {
+        id: uid(), kidId: kid.id, productId: p.id, productName: p.name, cost: p.cost, ts: now,
+        status: instant ? 'approved' : 'pending', decidedAt: instant ? now : undefined,
+      }
+      if (instant) {
+        addCredits(d, kid.id, -p.cost, `兑换：${p.name}`)
+        prod.stock = Math.max(0, prod.stock - 1)
+        if (prod.validDays && prod.validDays > 0) r.expiresAt = now + prod.validDays * 86400000
+      }
+      d.redemptions.push(r)
+      done = true
     })
-    window.alert('申请已提交，等家长批准！')
+    window.alert(instant ? (done ? '兑换成功，已到账！' : '余额或库存刚变了，请重试。') : '申请已提交，等家长批准！')
   }
 
   return (
@@ -1398,7 +1421,7 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
                 {list.map((p) => (
                   <div key={p.id} className="card" style={{ margin: 0 }}>
                     <b>{p.name}</b>
-                    <div className="muted">{p.cost} 学分 · 库存 {p.stock}</div>
+                    <div className="muted">{p.cost} 学分 · 库存 {p.stock}{p.validDays ? ` · ${p.validDays} 天有效` : ''}</div>
                     <div style={{ marginTop: 8 }}>
                       <button
                         className={b.spendable >= p.cost ? 'primary' : ''}
@@ -1406,7 +1429,7 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
                         style={{ width: '100%' }}
                         onClick={() => redeem(p)}
                       >
-                        {b.spendable >= p.cost ? '申请兑换' : `还差 ${p.cost - b.spendable} 分`}
+                        {b.spendable < p.cost ? `还差 ${p.cost - b.spendable} 分` : (p.tier === 'instant' ? '立即兑换' : '申请兑换')}
                       </button>
                     </div>
                   </div>
@@ -1431,8 +1454,11 @@ function CreditsTab({ s, kid }: { s: AppState; kid: Kid }) {
                 <td>{r.cost}</td>
                 <td>
                   {r.status === 'pending' && <span className="chip amber">等待家长批准</span>}
-                  {r.status === 'approved' && <span className="chip teal">已兑换 🎉</span>}
+                  {r.status === 'approved' && (r.expiresAt && r.expiresAt < Date.now()
+                    ? <span className="chip amber">已过期</span>
+                    : <span className="chip teal">已兑换 🎉</span>)}
                   {r.status === 'rejected' && <span className="chip red">被拒绝</span>}
+                  {r.expiresAt && <div className="muted" style={{ fontSize: 11 }}>{new Date(r.expiresAt).toLocaleDateString('zh-CN')} 到期</div>}
                 </td>
               </tr>
             ))}

@@ -94,6 +94,35 @@ export function familyBoard(s: AppState, limit = 8): BoardItem[] {
     .slice(0, limit)
 }
 
+/**
+ * 亲子同词挑战：只把家长登记的分数与该孩子同词成绩并排展示。
+ * 刻意不写进 familyBoard（家庭内榜），不排名、不发学分、不计任务。
+ */
+export interface ChallengeRow {
+  itemId: string
+  en: string
+  kidBest?: number
+  parentBest: number
+  parentTs: number
+}
+
+export function parentChallengeRows(s: AppState, kidId: string, limit = 10): ChallengeRow[] {
+  const byItem = new Map<string, ChallengeRow>()
+  for (const p of s.parentFollows ?? []) {
+    if (p.kidId !== kidId) continue
+    const row = byItem.get(p.itemId)
+    if (!row) byItem.set(p.itemId, { itemId: p.itemId, en: p.en, parentBest: p.score, parentTs: p.ts })
+    else if (p.score > row.parentBest) { row.parentBest = p.score; row.parentTs = p.ts }
+  }
+  const kidBest = new Map<string, number>()
+  for (const p of followPoints(s, kidId)) kidBest.set(p.itemId, Math.max(kidBest.get(p.itemId) ?? 0, p.score))
+  for (const row of byItem.values()) {
+    const k = kidBest.get(row.itemId)
+    if (k != null) row.kidBest = k
+  }
+  return [...byItem.values()].sort((a, b) => b.parentTs - a.parentTs).slice(0, limit)
+}
+
 export interface CurvePoint {
   date: string
   best: number

@@ -3,13 +3,13 @@
  *
  * 设计红线：
  * - 只读 AppState，不在本模块写状态（唯一新增持久化字段是 Settings.familyGoal）。
- * - 徽章 / 明细全部从现有 ledger / progress / logs / sprints / dictations / follows 派生，
- *   不引入「徽章授予记录」这类新同步键——否则多设备会各发一遍、且旧设备回传会丢。
+ * - 事实型徽章从现有数据派生；习惯 / 挑战型的「确认 / 重置」状态存 AppState.badges
+ *   （学习域按 kidId|code 固定行键并集，多设备不会各发一遍）。
  * - 储蓄罐转入 / 转出是同一本账的内部搬移（saved=true），不计入「本周获得 / 消费」，
  *   否则一次存钱会被误读成「赚了两笔、花了一笔」。
  */
 import { AppState, CreditKind, FamilyGoal, Tier } from './types'
-import { abilityLevelOf } from './store'
+import { abilityLevelOf, HABIT_BADGES, CHALLENGE_BADGES } from './store'
 
 function kindOf(e: { kind?: CreditKind }): CreditKind {
   return e.kind ?? 'coin' // 旧流水无 kind，按 C1 约定归成就币
@@ -138,6 +138,10 @@ export interface Badge {
   desc: string
   /** 达成时间戳；派生不出精确时间的事实型徽章用近似值，仅用于排序 */
   at: number
+  kind: 'fact' | 'habit' | 'challenge'
+  /** fact 恒为 earned；habit 需孩子申请 + 家长确认；challenge 达成即 earned、家长可重置 */
+  status: 'earned' | 'pending' | 'available'
+  awardId?: string
 }
 
 function nthAt(rows: number[], n: number, fallback: number): number {
@@ -169,19 +173,53 @@ export function badgesOf(s: AppState, kidId: string, now = new Date()): Badge[] 
   const lv = abilityLevelOf(ability)
 
   const out: Badge[] = []
-  if (pros.length >= 1) out.push({ id: 'first', icon: '🌱', title: '第一步', desc: '认识了第一个词', at: nthAt(seenTimes, 1, 0) })
-  if (pros.length >= 50) out.push({ id: 'words50', icon: '📚', title: '词汇新星', desc: '见过 50 个词', at: nthAt(seenTimes, 50, 0) })
-  if (pros.length >= 200) out.push({ id: 'words200', icon: '🎓', title: '词汇达人', desc: '见过 200 个词', at: nthAt(seenTimes, 200, 0) })
-  if (knownTimes.length >= 1) out.push({ id: 'review', icon: '🔁', title: '复习启程', desc: '第一次复习答对', at: nthAt(knownTimes, 1, 0) })
-  if (achieved.length >= 7) out.push({ id: 'days7', icon: '🔥', title: '七日不辍', desc: '累计 7 天有学习', at: nthAt(achieved, 7, 0) })
-  if (sprints.length >= 1) out.push({ id: 'sprint', icon: '🚀', title: '首关告捷', desc: '完成第一次单元挑战', at: Math.max(...sprints.map((x) => x.finishedAt!)) })
-  if (fullStars.length >= 1) out.push({ id: 'perfect', icon: '⭐', title: '满分单元', desc: '单元挑战零失误', at: now.getTime() })
-  if (dictPerfect.length >= 10) out.push({ id: 'dict10', icon: '✍️', title: '听写十全', desc: '10 次听写全对', at: nthAt(dictPerfect, 10, 0) })
-  if (follows >= 10) out.push({ id: 'follow10', icon: '🎤', title: '开口十次', desc: '累计跟读 10 条', at: nthAt(followTimes, 10, 0) })
-  if (lv.level >= 3) out.push({ id: 'lv3', icon: '🥉', title: '熟手', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
-  if (lv.level >= 5) out.push({ id: 'lv5', icon: '🥈', title: '精通', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
-  if (lv.level >= 8) out.push({ id: 'lv8', icon: '🥇', title: '宗师', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
-  if (heart) out.push({ id: 'heart', icon: '💛', title: '被看见', desc: '收到家长的心意分', at: heart.ts })
+  const addFact = (b: Omit<Badge, 'kind' | 'status'>) => out.push({ ...b, kind: 'fact', status: 'earned' })
+  if (pros.length >= 1) addFact({ id: 'first', icon: '🌱', title: '第一步', desc: '认识了第一个词', at: nthAt(seenTimes, 1, 0) })
+  if (pros.length >= 50) addFact({ id: 'words50', icon: '📚', title: '词汇新星', desc: '见过 50 个词', at: nthAt(seenTimes, 50, 0) })
+  if (pros.length >= 200) addFact({ id: 'words200', icon: '🎓', title: '词汇达人', desc: '见过 200 个词', at: nthAt(seenTimes, 200, 0) })
+  if (knownTimes.length >= 1) addFact({ id: 'review', icon: '🔁', title: '复习启程', desc: '第一次复习答对', at: nthAt(knownTimes, 1, 0) })
+  if (achieved.length >= 7) addFact({ id: 'days7', icon: '🔥', title: '七日不辍', desc: '累计 7 天有学习', at: nthAt(achieved, 7, 0) })
+  if (sprints.length >= 1) addFact({ id: 'sprint', icon: '🚀', title: '首关告捷', desc: '完成第一次单元挑战', at: Math.max(...sprints.map((x) => x.finishedAt!)) })
+  if (fullStars.length >= 1) addFact({ id: 'perfect', icon: '⭐', title: '满分单元', desc: '单元挑战零失误', at: now.getTime() })
+  if (dictPerfect.length >= 10) addFact({ id: 'dict10', icon: '✍️', title: '听写十全', desc: '10 次听写全对', at: nthAt(dictPerfect, 10, 0) })
+  if (follows >= 10) addFact({ id: 'follow10', icon: '🎤', title: '开口十次', desc: '累计跟读 10 条', at: nthAt(followTimes, 10, 0) })
+  if (lv.level >= 3) addFact({ id: 'lv3', icon: '🥉', title: '熟手', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
+  if (lv.level >= 5) addFact({ id: 'lv5', icon: '🥈', title: '精通', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
+  if (lv.level >= 8) addFact({ id: 'lv8', icon: '🥇', title: '宗师', desc: `能力星 ${Math.max(0, ability)} · ${lv.name}`, at: now.getTime() })
+  if (heart) addFact({ id: 'heart', icon: '💛', title: '被看见', desc: '收到家长的心意分', at: heart.ts })
+
+  // 习惯型：达成只是「可申请」，孩子自评后 pending，家长确认才算 earned
+  const awards = s.badges ?? []
+  const awardOf = (code: string) => awards.find((x) => x.kidId === kidId && x.code === code)
+  const dayMs = 86400000
+  const today0 = new Date(now); today0.setHours(0, 0, 0, 0)
+  let run = 0
+  for (let i = 0; i < 60; i++) {
+    if (!achieved.includes(today0.getTime() - i * dayMs)) break
+    run++
+  }
+  const speakDays = new Set(s.follows.filter((r) => r.kidId === kidId && r.ts >= today0.getTime() - 6 * dayMs)
+    .map((r) => new Date(r.ts).toDateString())).size
+  const habitQualified: Record<string, boolean> = { habit7: run >= 7, habitSpeak5: speakDays >= 5 }
+  for (const meta of HABIT_BADGES) {
+    if (!habitQualified[meta.code]) continue
+    const a = awardOf(meta.code)
+    const status = a?.status === 'confirmed' ? 'earned' : a?.status === 'pending' ? 'pending' : 'available'
+    out.push({ ...meta, id: meta.code, at: now.getTime(), kind: 'habit', status, awardId: a?.id })
+  }
+
+  // 挑战型：达成即 earned；家长重置后，要等新一轮达成时间晚于 resetAt 才重新亮
+  const challengeQualified: Record<string, { ok: boolean; at: number }> = {
+    challenge100: { ok: pros.length >= 100, at: pros.length ? Math.max(...seenTimes) : 0 },
+    challengeSprint10: { ok: sprints.length >= 10, at: sprints.length ? Math.max(...sprints.map((x) => x.finishedAt!)) : 0 },
+  }
+  for (const meta of CHALLENGE_BADGES) {
+    const q = challengeQualified[meta.code]
+    if (!q.ok) continue
+    const a = awardOf(meta.code)
+    const resetAfter = a?.status === 'reset' && (a.resetAt ?? 0) >= q.at
+    out.push({ ...meta, id: meta.code, at: q.at, kind: 'challenge', status: resetAfter ? 'available' : 'earned', awardId: a?.id })
+  }
 
   return out.sort((a, b) => b.at - a.at)
 }

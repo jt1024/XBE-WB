@@ -57,6 +57,32 @@ try {
     )
   }
 
+  // ---- 0b. 词量双轨：Plan.manual 必须登记行指纹，否则家长「恢复学段默认」同步不到孩子设备 ----
+  {
+    const b = base()
+    const local = clone(b)
+    b.plans = [{ kidId: 'k1', newWords: 5, reviewWords: 5, dictationWords: 0, dictationRepeats: 2, playIntervalSec: 15, followCount: 3, dialogMinutes: 5, manual: false }]
+    local.plans = [{ ...b.plans[0], manual: true }]
+    const key = hashOf(contentRowKey('plans', b.plans[0], b))
+    ok(
+      hashContentRows(b).plans[key] !== hashContentRows(local).plans[key],
+      '词量双轨 Plan.manual 登记行指纹（家长覆盖 / 恢复默认可同步）',
+    )
+  }
+
+  // ---- 0c. 商品有效期必须登记 products 行指纹，否则家长改期限同步不到孩子设备 ----
+  {
+    const b = base()
+    const local = clone(b)
+    b.products = [{ id: 'p1', name: '小奖励', cost: 10, tier: 'instant', stock: 99, active: true, validDays: 0 }]
+    local.products = [{ ...b.products[0], validDays: 7 }]
+    const key = hashOf(contentRowKey('products', b.products[0], b))
+    ok(
+      hashContentRows(b).products[key] !== hashContentRows(local).products[key],
+      '商品有效期 validDays 登记 products 行指纹',
+    )
+  }
+
   // ---- 1. 两台设备分别导入同一册：随机 id 不同，但业务键相同，不能复制成两套 ----
   {
     const b = base()

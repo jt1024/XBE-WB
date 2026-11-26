@@ -1,11 +1,13 @@
 import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import type { ChangeEvent } from 'react'
 import { AppState, FamilyGoal, ItemType, Kid, Tier, FlashMode } from '../types'
-import { getState, subscribe, update, uid, balanceOf, availableOf, planOf, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems, addCredits, streakDaysOf, sprintUnitCreditOf, HEART_VALUES, HEART_WEEKLY_CAP, heartGrantError, heartWeeklyUsed, dayOffKey, isDayOff, setDayOff, creditBreakdown } from '../store'
-import { weekLedger, heartShare, priceSuggestion, GOAL_KIND_LABEL } from '../creditsView'
+import { getState, subscribe, update, uid, balanceOf, availableOf, planOf, dailyTargetOf, stageOfKid, STAGE_TARGETS, DEFAULT_PLAN, setPersistHook, reportFor, replaceState, readLearningBackup, restoreLearningBackup, clearLearningBackup, deleteItems, deleteProduct, deleteKid, unTombstoneItems, addCredits, streakDaysOf, sprintUnitCreditOf, HEART_VALUES, HEART_WEEKLY_CAP, HEART_REVERSE_WINDOW_MS, heartGrantError, heartWeeklyUsed, revokeHeart, heartReversalError, kindOf, confirmBadge, resetBadge, addParentFollow, dayOffKey, isDayOff, setDayOff, creditBreakdown } from '../store'
+import { weekLedger, heartShare, priceSuggestion, GOAL_KIND_LABEL, badgesOf } from '../creditsView'
 import type { LearningBackup } from '../store'
 import { KEY_LABEL } from '../syncMerge'
 import { parseCsv, SAMPLE_CSV } from '../csv'
+import { getSpeakMode, setSpeakMode as persistSpeakMode } from '../kid/speech'
+import type { SpeakMode } from '../kid/speech'
 import { completeItems, Draft, loadAiConfig, saveAiConfig, testAiConfig, AiConfig } from '../ai'
 import { IseConfig, loadIseConfig, testIseConfig } from '../ise'
 import {
@@ -807,6 +809,8 @@ function ReportTab({ s }: { s: AppState }) {
 }
 
 function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?: string }) {
+  const [challengeItem, setChallengeItem] = useState('')
+  const [challengeScore, setChallengeScore] = useState(80)
   const r = reportFor(s, kid.id, textbookId)
   const p = planOf(s, kid.id)
   const backlog = r.due > Math.max(20, p.reviewWords * 2)
@@ -908,6 +912,64 @@ function KidReport({ s, kid, textbookId }: { s: AppState; kid: Kid; textbookId?:
         </div>
       )}
       {r.learned === 0 && <div className="advice">还没有学习记录。孩子登录后完成第一次翻卡，这里就会有数据。</div>}
+      {(() => {
+        const extra = badgesOf(s, kid.id).filter((b) => b.kind !== 'fact')
+        if (extra.length === 0) return null
+        return (
+          <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+            <b>习惯 / 挑战徽章</b>
+            <p className="muted" style={{ fontSize: 12, margin: '4px 0 8px' }}>习惯徽章由孩子申请、家长确认；挑战徽章达成即亮，家长可重置再来一轮。</p>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {extra.map((b) => (
+                <span key={b.id} className="chip" title={b.desc}>
+                  {b.icon} {b.title}
+                  {b.kind === 'habit' && b.status === 'pending' && (
+                    <button className="good" aria-label={`确认徽章 ${b.id}`} style={{ marginLeft: 6 }} onClick={() => update((d) => confirmBadge(d, kid.id, b.id))}>确认</button>
+                  )}
+                  {b.kind === 'challenge' && b.status === 'earned' && (
+                    <button className="ghost" aria-label={`重置徽章 ${b.id}`} style={{ marginLeft: 6 }} onClick={() => {
+                      if (window.confirm(`重置「${b.title}」？孩子要重新达成才会再亮。`)) update((d) => resetBadge(d, kid.id, b.id))
+                    }}>重置</button>
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+        )
+      })()}
+      {(() => {
+        const options = s.items.filter((i) => s.progress.some((p) => p.kidId === kid.id && p.itemId === i.id)).slice(0, 100)
+        if (options.length === 0) return null
+        return (
+          <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+            <b>亲子同词挑战</b>
+            <p className="muted" style={{ fontSize: 12, margin: '4px 0 8px' }}>
+              家长和孩子线下各读同一个词，家长在这里登记自己的分数（0–100）。只做两人对比，不进家庭榜、不发学分。
+            </p>
+            <div className="grid4">
+              <div>
+                <label>选一个学过的词</label>
+                <select aria-label="亲子挑战词条" value={challengeItem} onChange={(e) => setChallengeItem(e.target.value)}>
+                  <option value="">请选择</option>
+                  {options.map((i) => <option key={i.id} value={i.id}>{i.en}</option>)}
+                </select>
+              </div>
+              <div>
+                <label>家长分数</label>
+                <input aria-label="亲子挑战分数" type="number" min={0} max={100} value={challengeScore} onChange={(e) => setChallengeScore(Number(e.target.value))} />
+              </div>
+              <div style={{ alignSelf: 'end' }}>
+                <button className="primary" style={{ width: '100%' }} onClick={() => {
+                  const item = options.find((i) => i.id === challengeItem)
+                  if (!item) { window.alert('请先选一个词。'); return }
+                  if (!Number.isFinite(challengeScore) || challengeScore < 0 || challengeScore > 100) { window.alert('分数填 0–100。'); return }
+                  update((d) => addParentFollow(d, kid.id, item.id, item.en, challengeScore))
+                }}>登记分数</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }
@@ -923,8 +985,14 @@ function PlanTab({ s }: { s: AppState }) {
   )
 }
 
+const STAGE_LABEL: Record<string, string> = {
+  preschool: '幼儿园大班', 'primary-low': '小学低年级', 'primary-high': '小学高年级', exam: '雅思 / 备考', legacy: '未指定教材（旧口径）',
+}
+
 function KidPlan({ s, kid }: { s: AppState; kid: Kid }) {
   const p = planOf(s, kid.id)
+  const target = dailyTargetOf(s, kid.id)
+  const stage = stageOfKid(s, kid.id)
   const set = (field: keyof typeof p, v: number) =>
     update((d) => {
       let plan = d.plans.find((x) => x.kidId === kid.id)
@@ -933,10 +1001,26 @@ function KidPlan({ s, kid }: { s: AppState; kid: Kid }) {
         d.plans.push(plan)
       }
       ;(plan as unknown as Record<string, number>)[field] = Math.max(0, Math.round(v) || 0)
+      // 词量一旦手工改动就锁定为家长覆盖；播放参数不算词量覆盖
+      if (field === 'newWords' || field === 'reviewWords' || field === 'dictationWords' || field === 'followCount') plan.manual = true
     })
   return (
     <div className="card">
       <h2>{kid.avatar} {kid.name} · 每日学习量</h2>
+      <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+        <span className="chip">学段：{STAGE_LABEL[stage]}</span>
+        <span className={target.source === 'parent' ? 'chip coral' : 'chip'}>
+          当前每天目标：新 {target.newWords} / 复习 {target.reviewWords} / 跟读 {target.followCount} / 听写 {target.dictationWords}
+          （{target.source === 'parent' ? '家长设定' : '按学段自动'}）
+        </span>
+        {target.source === 'parent' && (
+          <button className="ghost" onClick={() => update((d) => {
+            let plan = d.plans.find((x) => x.kidId === kid.id)
+            if (!plan) { plan = { kidId: kid.id, ...DEFAULT_PLAN }; d.plans.push(plan) }
+            plan.manual = false
+          })}>恢复学段默认</button>
+        )}
+      </div>
       <div className="grid4">
         <NumField label="新词数（翻卡）" value={p.newWords} onChange={(v) => set('newWords', v)} />
         <NumField label="复习词数" value={p.reviewWords} onChange={(v) => set('reviewWords', v)} />
@@ -949,7 +1033,7 @@ function KidPlan({ s, kid }: { s: AppState; kid: Kid }) {
         <NumField label="对话分钟（未开放）" value={p.dialogMinutes} onChange={(v) => set('dialogMinutes', v)} disabled />
       </div>
       <p className="muted" style={{ marginTop: 8 }}>
-        任意一项设为 0 表示当天不安排该任务。听写和跟读都从孩子已学过的词里挑，优先挑该复习的；跟读会优先挑词组和例句。
+        任意一项设为 0 表示当天不安排该任务。未手工改过词量时按学段默认表（{STAGE_LABEL[stage]}：新 {STAGE_TARGETS[stage].newWords} / 复习 {STAGE_TARGETS[stage].reviewWords} / 跟读 {STAGE_TARGETS[stage].followCount} / 听写 {STAGE_TARGETS[stage].dictationWords}）执行；改任意一项即锁定为家长设定，可点「恢复学段默认」撤回。到期词积压时复习量会自动加少量缓冲分几天消化，不会把当天到期数一口气全塞给孩子。听写和跟读都从已学词里挑，跟读优先词组和例句。
       </p>
     </div>
   )
@@ -959,7 +1043,7 @@ function NumField({ label, value, onChange, disabled }: { label: string; value: 
   return (
     <div>
       <label>{label}</label>
-      <input type="number" min={0} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+      <input aria-label={label} type="number" min={0} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
     </div>
   )
 }
@@ -968,6 +1052,7 @@ function ShopTab({ s }: { s: AppState }) {
   const [name, setName] = useState('')
   const [cost, setCost] = useState(20)
   const [tier, setTier] = useState<Tier>('instant')
+  const [validDays, setValidDays] = useState(7)
   // C3：货架建议价按哪个孩子的周均收入估算（默认老大）
   const [priceKid, setPriceKid] = useState('')
   const suggestFor = priceKid || s.kids[0]?.id || ''
@@ -1144,7 +1229,7 @@ function ShopTab({ s }: { s: AppState }) {
             </>
           ) : '先添加一个孩子，才能按周产出反推建议价。'}
           <br />
-          层级区间：即时 5–20 / 特权 40–100 / 大件 150–500。特权层默认一周有效，由家长和孩子线下约定。
+          层级区间：即时 5–20 / 特权 40–100 / 大件 150–500。有效期填 0 = 永久；兑换批准后自动写到期日，到期在孩子端显示「已过期」。
         </div>
         <div className="grid4">
           <div><label>名称</label><input aria-label="商品名称" value={name} onChange={(e) => setName(e.target.value)} /></div>
@@ -1163,7 +1248,7 @@ function ShopTab({ s }: { s: AppState }) {
               style={{ width: '100%' }}
               onClick={() => {
                 if (!name.trim()) return
-                update((d) => d.products.push({ id: uid(), name: name.trim(), cost, tier, stock: 99, active: true }))
+                update((d) => d.products.push({ id: uid(), name: name.trim(), cost, tier, stock: 99, active: true, validDays }))
                 setName('')
               }}
             >
@@ -1171,14 +1256,30 @@ function ShopTab({ s }: { s: AppState }) {
             </button>
           </div>
         </div>
+        <div className="grid4" style={{ marginTop: 4 }}>
+          <div>
+            <label>有效期（天，0=永久）</label>
+            <input aria-label="商品有效期" type="number" min={0} value={validDays} onChange={(e) => setValidDays(Math.max(0, Number(e.target.value) || 0))} />
+          </div>
+        </div>
         <TableWrap wide style={{ marginTop: 12 }}>
-          <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>库存</th><th>状态</th><th></th></tr></thead>
+          <thead><tr><th>商品</th><th>学分</th><th>层级</th><th>有效期</th><th>库存</th><th>状态</th><th></th></tr></thead>
           <tbody>
             {s.products.map((p) => (
               <tr key={p.id}>
                 <td>{p.name}</td>
                 <td>{p.cost}</td>
                 <td><span className={p.tier === 'big' ? 'chip coral' : 'chip'}>{TIER_LABEL[p.tier]}</span></td>
+                <td>
+                  <input
+                    aria-label={`${p.name} 有效期`} type="number" min={0}
+                    style={{ width: 70 }} value={p.validDays ?? 0}
+                    onChange={(e) => update((d) => {
+                      const x = d.products.find((y) => y.id === p.id)
+                      if (x) x.validDays = Math.max(0, Number(e.target.value) || 0)
+                    })}
+                  />
+                </td>
                 <td>
                   <input
                     aria-label={`${p.name} 库存`} type="number" min={0}
@@ -1204,7 +1305,7 @@ function ShopTab({ s }: { s: AppState }) {
                 </td>
               </tr>
             ))}
-            {s.products.length === 0 && <tr><td colSpan={6} className="muted">还没有商品。</td></tr>}
+            {s.products.length === 0 && <tr><td colSpan={7} className="muted">还没有商品。</td></tr>}
           </tbody>
         </TableWrap>
       </div>
@@ -1251,6 +1352,33 @@ function ShopTab({ s }: { s: AppState }) {
           固定面值 +1 / +3 / +5 / +10 / −5；本周已发 +{rewardKid ? heartWeeklyUsed(s, rewardKid) : 0} / +{HEART_WEEKLY_CAP}，超额会拦下。
         </p>
         {rewardMsg && <p className="muted" style={{ marginTop: 8 }}>{rewardMsg}</p>}
+        {(() => {
+          const now = Date.now()
+          const revocable = s.ledger.filter((e) =>
+            kindOf(e) === 'heart' && e.delta > 0 && !e.reversalOf &&
+            !s.ledger.some((x) => x.reversalOf === e.id) && now - e.ts <= HEART_REVERSE_WINDOW_MS)
+          return revocable.length > 0 ? (
+            <div style={{ marginTop: 10 }}>
+              <div className="muted" style={{ fontSize: 12 }}>24 小时内可撤销（撤销本身留痕）：</div>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                {revocable.slice(-8).reverse().map((e) => {
+                  const k = s.kids.find((x) => x.id === e.kidId)
+                  return (
+                    <button key={e.id} className="ghost" aria-label={`撤销心意分 ${e.id}`} onClick={() => {
+                      const err = heartReversalError(s, e.kidId, e.id)
+                      if (err) { setRewardMsg(err); return }
+                      if (!window.confirm(`撤销给 ${k?.name ?? ''} 的 +${e.delta} 心意分？`)) return
+                      update((d) => { revokeHeart(d, e.kidId, e.id) })
+                      setRewardMsg(`已撤销 ${k?.name ?? ''} 的 +${e.delta} 心意分（原记录保留）。`)
+                    }}>
+                      {k?.name ?? ''} +{e.delta} · 撤销 ×
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null
+        })()}
       </div>
     </div>
   )
@@ -1278,7 +1406,10 @@ function ApproveTab({ s }: { s: AppState }) {
       r.status = 'approved'
       addCredits(d, r.kidId, -r.cost, `兑换：${r.productName}`)
       const p = d.products.find((x) => x.id === r.productId)
-      if (p) p.stock = Math.max(0, p.stock - 1)
+      if (p) {
+        p.stock = Math.max(0, p.stock - 1)
+        if (p.validDays && p.validDays > 0) r.expiresAt = r.decidedAt! + p.validDays * 86400000
+      }
     })
   return (
     <div>
@@ -1311,7 +1442,10 @@ function ApproveTab({ s }: { s: AppState }) {
                   <td>{kid?.avatar} {kid?.name}</td>
                   <td>{r.productName}</td>
                   <td>-{r.cost}</td>
-                  <td>{r.status === 'approved' ? <span className="chip teal">已批准</span> : <span className="chip red">已拒绝</span>}</td>
+                  <td>
+                    {r.status === 'approved' ? <span className={r.expiresAt && r.expiresAt < Date.now() ? 'chip amber' : 'chip teal'}>{r.expiresAt && r.expiresAt < Date.now() ? '已过期' : '已批准'}</span> : <span className="chip red">已拒绝</span>}
+                    {r.expiresAt && <div className="muted" style={{ fontSize: 11 }}>{new Date(r.expiresAt).toLocaleDateString('zh-CN')} 到期</div>}
+                  </td>
                 </tr>
               )
             })}
@@ -1632,6 +1766,7 @@ function UsageCard({ rows, busy, err, onReload }: {
 }
 
 function FamilyTab({ s }: { s: AppState }) {
+  const [speakMode, setSpeakModeState] = useState<SpeakMode>(getSpeakMode())
   const [name, setName] = useState('')
   const [avatar, setAvatar] = useState('🐱')
   const [pin, setPin] = useState('')
@@ -1687,6 +1822,22 @@ function FamilyTab({ s }: { s: AppState }) {
     <div>
       <SyncPanel />
       <IsePanel />
+      <div className="card">
+        <h2>朗读方式</h2>
+        <p className="muted" style={{ fontSize: 13 }}>
+          词组 / 例句默认先试设备整句朗读，读不出才逐词连播。若某台设备被误判，可在这里强制切换。
+          <b> 仅本机生效、不随家庭数据同步</b>——每台设备的语音能力不同，孩子端不显示这个入口。
+        </p>
+        <select aria-label="朗读方式" value={speakMode} onChange={(e) => {
+          const m = e.target.value as SpeakMode
+          persistSpeakMode(m)
+          setSpeakModeState(m)
+        }}>
+          <option value="auto">自动判断（推荐）</option>
+          <option value="tts">强制整句朗读</option>
+          <option value="chain">强制逐词连播</option>
+        </select>
+      </div>
       <div className="card">
         <h2>家庭成员</h2>
         <p className="muted" style={{ fontSize: 13, marginBottom: 8 }}>

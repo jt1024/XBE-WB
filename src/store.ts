@@ -1,4 +1,4 @@
-import { AppState, CreditKind, DailyLog, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, TaskKey, UnitSprint } from './types'
+import { AppState, CreditKind, DailyLog, DailyTarget, DayTask, DictationEntry, DictationRecord, FollowEntry, FollowRecord, Item, ItemProgress, ItemType, Kid, LedgerEntry, Plan, StudyStage, TaskKey, UnitSprint } from './types'
 import { TEXTBOOK_DEFS, DEFAULT_TEXTBOOK_ID, textbookById, findTextbookByUnitName, unitTextbookId } from './textbook'
 import { LEARNING_KEYS, mergeLearningValue, contentRowKey } from './syncMerge'
 
@@ -54,6 +54,8 @@ export function defaultState(): AppState {
     sprintRewards: [],
     sprintStarRewards: [],
     daysOff: [],
+    badges: [],
+    parentFollows: [],
     tombstones: [],
     settings: { baseCredit: 10, taskCredit: 2, streakBonus: 5, dictationBonus: 3 },
   }
@@ -63,6 +65,75 @@ export function defaultState(): AppState {
 export function planOf(s: AppState, kidId: string): Plan {
   const found = s.plans.find((p) => p.kidId === kidId)
   return found ? { ...DEFAULT_PLAN, ...found, kidId } : { kidId, ...DEFAULT_PLAN }
+}
+
+/**
+ * 11-26 词量双轨（§10.19）：学段默认表（代码常量、不入库）+ 家长 Plan 手工覆盖。
+ * Plan 不按教材拆分；`manual=true` 才用 Plan 里的四项词量，否则按孩子当前教材推学段取默认值。
+ * 播放参数（重复遍数 / 间隔 / 对话分钟）不属于学段差异，始终取 Plan。
+ */
+export const STAGE_TARGETS: Record<StudyStage, Pick<DailyTarget, 'newWords' | 'reviewWords' | 'dictationWords' | 'followCount'>> = {
+  preschool: { newWords: 3, reviewWords: 3, dictationWords: 0, followCount: 2 },
+  'primary-low': { newWords: 4, reviewWords: 4, dictationWords: 0, followCount: 3 },
+  'primary-high': { newWords: 5, reviewWords: 5, dictationWords: 2, followCount: 3 },
+  exam: { newWords: 8, reviewWords: 8, dictationWords: 4, followCount: 4 },
+  legacy: { newWords: DEFAULT_PLAN.newWords, reviewWords: DEFAULT_PLAN.reviewWords, dictationWords: DEFAULT_PLAN.dictationWords, followCount: DEFAULT_PLAN.followCount },
+}
+
+const STAGE_BY_TEXTBOOK: Record<string, StudyStage> = {
+  'home-gz-k3a-en': 'preschool',
+  'swe-gz-g1a-en': 'primary-low',
+  'jkj-gz-g5a-en': 'primary-high',
+}
+
+export function stageOfTextbook(id?: string): StudyStage {
+  if (!id) return 'legacy'
+  if (id.startsWith('ielts-')) return 'exam'
+  return STAGE_BY_TEXTBOOK[id] ?? 'legacy'
+}
+
+/** 优先用孩子当前教材；没有则退回任一已授权教材；都没有 = legacy（旧口径 5/5/0/3） */
+export function stageOfKid(s: AppState, kidId: string): StudyStage {
+  const kid = (s.kids ?? []).find((k) => k.id === kidId)
+  if (!kid) return 'legacy'
+  const direct = stageOfTextbook(kid.activeTextbookId)
+  if (direct !== 'legacy') return direct
+  for (const id of kid.textbookIds ?? []) {
+    const st = stageOfTextbook(id)
+    if (st !== 'legacy') return st
+  }
+  return 'legacy'
+}
+
+export function dailyTargetOf(s: AppState, kidId: string): DailyTarget {
+  const plan = planOf(s, kidId)
+  const stage = stageOfKid(s, kidId)
+  const words = plan.manual === true
+    ? { newWords: plan.newWords, reviewWords: plan.reviewWords, dictationWords: plan.dictationWords, followCount: plan.followCount }
+    : STAGE_TARGETS[stage]
+  return {
+    ...words,
+    dictationRepeats: plan.dictationRepeats,
+    playIntervalSec: plan.playIntervalSec,
+    dialogMinutes: plan.dialogMinutes,
+    stage,
+    source: plan.manual === true ? 'parent' : 'stage',
+  }
+}
+
+/**
+ * 复习量缓冲：`dueAt` 只排序不定量，不能把「今天到期数」直接当任务量（会爆量）。
+ * - 到期数 ≤ 目标：按目标补足（未到期只用于补齐，作答时保护其 dueAt 不被提前）；
+ * - 到期数 > 目标：分几天消化，每天目标 + max(2, 40%)，且不超过目标的 3 倍。
+ */
+export function reviewTargetOf(s: AppState, kidId: string, base = dailyTargetOf(s, kidId).reviewWords): number {
+  if (base <= 0) return 0
+  // 旧夹具 / 旧云包可能缺 kids / progress，此时无积压信息，直接按目标
+  if (!Array.isArray(s.kids) || !Array.isArray(s.progress)) return base
+  const due = dueCount(s, kidId)
+  if (due <= base) return base
+  const buffer = Math.max(2, Math.ceil(base * 0.4))
+  return Math.min(due, base + buffer, Math.max(base * 3, base + buffer))
 }
 
 /**
@@ -330,6 +401,8 @@ export function replaceState(next: AppState) {
     sprintRewards: Array.isArray(next.sprintRewards) ? next.sprintRewards : [],
     sprintStarRewards: Array.isArray(next.sprintStarRewards) ? next.sprintStarRewards : [],
     daysOff: Array.isArray(next.daysOff) ? next.daysOff : [],
+    badges: Array.isArray(next.badges) ? next.badges : [],
+    parentFollows: Array.isArray(next.parentFollows) ? next.parentFollows : [],
     settings: { ...base.settings, ...(next.settings || {}) },
   }
   save(current)
@@ -345,7 +418,7 @@ export function getLog(s: AppState, kidId: string, date: string): DailyLog | und
   return s.logs.find((l) => l.kidId === kidId && l.date === date)
 }
 
-export function taskLabel(key: TaskKey, plan: Plan): string {
+export function taskLabel(key: TaskKey, plan: Pick<Plan, 'newWords' | 'reviewWords' | 'followCount' | 'dictationWords'>): string {
   if (key === 'learn') return `翻卡学新词 ${plan.newWords} 个`
   if (key === 'review') return `复习巩固 ${plan.reviewWords} 个`
   if (key === 'follow') return `跟读练习 ${plan.followCount} 个`
@@ -361,7 +434,9 @@ export function taskLabel(key: TaskKey, plan: Plan): string {
  *   · 已存在且已开始/已完成 → 保持原结构不变。
  */
 export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
-  const plan = planOf(s, kid.id)
+  const plan = dailyTargetOf(s, kid.id)
+  // 复习卡片数按缓冲后的目标显示，避免「标签写 5 个、实际发 8 个」
+  const labelPlan = { ...plan, reviewWords: reviewTargetOf(s, kid.id, plan.reviewWords) }
   const wanted: TaskKey[] = []
   if (plan.newWords > 0) wanted.push('learn')
   if (plan.reviewWords > 0) wanted.push('review')
@@ -370,7 +445,7 @@ export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
 
   let log = getLog(s, kid.id, date)
   if (!log) {
-    const tasks: DayTask[] = wanted.map((key) => ({ key, label: taskLabel(key, plan), done: false }))
+    const tasks: DayTask[] = wanted.map((key) => ({ key, label: taskLabel(key, labelPlan), done: false }))
     log = { kidId: kid.id, date, tasks, creditsEarned: 0, allDone: false }
     s.logs.push(log)
     return log
@@ -379,7 +454,7 @@ export function ensureLog(s: AppState, kid: Kid, date: string): DailyLog {
   if (log.tasks.some((t) => t.done)) return log
   // 当天尚未开始：按最新计划重建，避免「已删任务仍要求做」或结构落后
   const prev = new Map(log.tasks.map((t) => [t.key, t]))
-  log.tasks = wanted.map((key) => prev.get(key) ?? { key, label: taskLabel(key, plan), done: false })
+  log.tasks = wanted.map((key) => prev.get(key) ?? { key, label: taskLabel(key, labelPlan), done: false })
   log.allDone = false
   return log
 }
@@ -532,6 +607,86 @@ export function heartGrantError(s: AppState, kidId: string, delta: number, now =
   if (delta > 0 && heartWeeklyUsed(s, kidId, now) + delta > HEART_WEEKLY_CAP) {
     return `本周心意分已达上限 +${HEART_WEEKLY_CAP}，下周再发。`
   }
+  return null
+}
+
+/** 习惯 / 挑战型徽章定义：事实型徽章仍在 creditsView 只读派生，这两类需要自评确认 / 可重置 */
+export interface BadgeMeta { code: string; icon: string; title: string; desc: string }
+
+export const HABIT_BADGES: BadgeMeta[] = [
+  { code: 'habit7', icon: '🗓️', title: '日日见', desc: '连续 7 天完成每日目标（孩子申请，家长确认）' },
+  { code: 'habitSpeak5', icon: '🗣️', title: '开口周', desc: '一周里 5 天开口跟读（孩子申请，家长确认）' },
+]
+
+export const CHALLENGE_BADGES: BadgeMeta[] = [
+  { code: 'challenge100', icon: '🏔️', title: '百词关', desc: '累计见过 100 个词，家长可重置再来一轮' },
+  { code: 'challengeSprint10', icon: '🧗', title: '十关通', desc: '完成 10 个单元挑战，家长可重置再来一轮' },
+]
+
+export function badgeRowId(kidId: string, code: string): string {
+  return `${kidId}|${code}`
+}
+
+/** 孩子自评申请习惯徽章；重复申请不覆盖已有状态 */
+export function requestBadge(s: AppState, kidId: string, code: string): void {
+  if (!HABIT_BADGES.some((b) => b.code === code)) return
+  s.badges = s.badges ?? []
+  const id = badgeRowId(kidId, code)
+  const row = s.badges.find((x) => x.id === id)
+  if (row) return
+  s.badges.push({ id, kidId, code, status: 'pending', createdAt: Date.now() })
+}
+
+/** 家长确认习惯徽章 */
+export function confirmBadge(s: AppState, kidId: string, code: string): void {
+  s.badges = s.badges ?? []
+  const id = badgeRowId(kidId, code)
+  const row = s.badges.find((x) => x.id === id)
+  if (row) { row.status = 'confirmed'; row.confirmedAt = Date.now(); return }
+  s.badges.push({ id, kidId, code, status: 'confirmed', createdAt: Date.now(), confirmedAt: Date.now() })
+}
+
+/** 家长登记亲子同词挑战成绩：0–100，仅供两人对比，不写 s.follows / 不发学分 */
+export function addParentFollow(s: AppState, kidId: string, itemId: string, en: string, score: number): void {
+  if (!itemId || !Number.isFinite(score)) return
+  s.parentFollows = s.parentFollows ?? []
+  s.parentFollows.push({ id: uid(), kidId, itemId, en, score: Math.max(0, Math.min(100, Math.round(score))), ts: Date.now() })
+}
+
+/** 家长重置挑战徽章；之后要等新一轮达成才重新亮起 */
+export function resetBadge(s: AppState, kidId: string, code: string): void {
+  s.badges = s.badges ?? []
+  const id = badgeRowId(kidId, code)
+  const row = s.badges.find((x) => x.id === id)
+  if (row) { row.status = 'reset'; row.resetAt = Date.now(); return }
+  s.badges.push({ id, kidId, code, status: 'reset', createdAt: Date.now(), resetAt: Date.now() })
+}
+
+/** 心意分撤销窗口：24 小时（超出只能家长再发一笔负值冲正） */
+export const HEART_REVERSE_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export function heartReversalError(s: AppState, kidId: string, ledgerId: string, now = new Date()): string | null {
+  const e = (s.ledger ?? []).find((x) => x.id === ledgerId)
+  if (!e || e.kidId !== kidId) return '找不到这笔心意分。'
+  if (kindOf(e) !== 'heart' || e.delta <= 0) return '只能撤销家长发放的正向心意分。'
+  if (e.reversalOf) return '撤销记录不能再次撤销。'
+  if ((s.ledger ?? []).some((x) => x.reversalOf === e.id)) return '这笔心意分已经撤销过了。'
+  if (now.getTime() - e.ts > HEART_REVERSE_WINDOW_MS) return '超过 24 小时，不能再撤销。'
+  return null
+}
+
+/**
+ * 撤销一笔 24h 内的心意分：写一笔带 `reversalOf` 的负向新流水，历史原笔保留、可见、可审计。
+ * 不改写 ledger 既有行，也不退回转账储蓄罐——撤销只针对家长奖励本身。
+ */
+export function revokeHeart(s: AppState, kidId: string, ledgerId: string, now = new Date()): string | null {
+  const err = heartReversalError(s, kidId, ledgerId, now)
+  if (err) return err
+  const e = s.ledger.find((x) => x.id === ledgerId)!
+  addCredits(s, kidId, -e.delta, `撤销家长奖励：${e.reason.replace(/^家长奖励：/, '')}`, false, 'heart')
+  const rev = s.ledger[s.ledger.length - 1]
+  rev.ts = now.getTime()
+  rev.reversalOf = e.id
   return null
 }
 

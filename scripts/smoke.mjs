@@ -60,6 +60,8 @@ try {
   await page.getByRole('button', { name: '学分商店' }).click()
   await page.getByLabel('商品名称').fill('冰淇淋')
   await page.getByLabel('商品所需学分').fill('1')
+  // 11-26 起即时层申请即到账；本脚本要覆盖家长审批链路，故显式选特权层
+  await page.getByLabel('商品层级').selectOption('privilege')
   await page.getByRole('button', { name: '添加', exact: true }).click()
   await page.getByText('冰淇淋').first().waitFor()
   log('商品上架通过')

@@ -101,6 +101,27 @@ export interface Plan {
   playIntervalSec: number
   followCount: number
   dialogMinutes: number
+  /**
+   * 11-26 词量双轨：true = 家长手工设定以上词量；false / 缺省 = 按学段默认表派生。
+   * 保留 Plan 结构（不按教材拆计划），只加这一位标记；content 域行指纹已登记。
+   */
+  manual?: boolean
+}
+
+/** 学段默认表，不入库（代码常量；家长手工值仍存 Plan） */
+export type StudyStage = 'preschool' | 'primary-low' | 'primary-high' | 'exam' | 'legacy'
+
+/** 派生出的「每天目标」：词量来自学段默认或家长 Plan，播放参数始终取 Plan */
+export interface DailyTarget {
+  newWords: number
+  reviewWords: number
+  dictationWords: number
+  followCount: number
+  dictationRepeats: number
+  playIntervalSec: number
+  dialogMinutes: number
+  stage: StudyStage
+  source: 'stage' | 'parent'
 }
 
 export interface DayTask {
@@ -193,6 +214,8 @@ export interface LedgerEntry {
   saved?: boolean
   /** 缺省视为 coin（旧数据 / 云端旧包兼容）；能力星不可花 */
   kind?: CreditKind
+  /** 心意分撤销：指向被撤销的原流水 id；撤销本身是一笔负值新流水，历史不改写 */
+  reversalOf?: string
 }
 
 export interface Product {
@@ -202,6 +225,8 @@ export interface Product {
   tier: Tier
   stock: number
   active: boolean
+  /** 特权层有效期（天）；0 / 缺省 = 永久。审批通过时写入 Redemption.expiresAt */
+  validDays?: number
 }
 
 export interface Redemption {
@@ -214,6 +239,29 @@ export interface Redemption {
   status: 'pending' | 'approved' | 'rejected'
   decidedAt?: number
   note?: string
+  /** 商品有效期到期时间（审批通过时按 Product.validDays 计算；无期限则不写） */
+  expiresAt?: number
+}
+
+/** 亲子同词挑战：家长线下读同一词后登记的分数，不进家庭榜、不发学分 */
+export interface ParentFollow {
+  id: string
+  kidId: string
+  itemId: string
+  en: string
+  score: number
+  ts: number
+}
+
+/** 习惯 / 挑战型徽章的家长确认与重置状态：行键 `kidId|code`，学习域行级并集 */
+export interface BadgeAward {
+  id: string
+  kidId: string
+  code: string
+  status: 'pending' | 'confirmed' | 'reset'
+  createdAt: number
+  confirmedAt?: number
+  resetAt?: number
 }
 
 /* ---------------- 学习笔记（P1，独立于 AppState 整包） ---------------- */
@@ -314,6 +362,12 @@ export interface AppState {
    * 学习域字符串集合，走 LEARNING_KEYS 的行级并集（identical string row）。
    */
   daysOff?: string[]
+  /** 亲子同词挑战的家长成绩，学习域按 id 行键整键哈希 */
+  parentFollows?: ParentFollow[]
+  /**
+   * 习惯 / 挑战型徽章的确认与重置记录。学习域按 id 行键整键哈希，无需登记行指纹。
+   */
+  badges?: BadgeAward[]
   /**
    * 删除墓碑：被删除内容行的业务主键集合（如 `items|雅思1 · Unit 1|apple|official`）。
    * 跨设备同步、取双方并集、永不复活——根除「旧设备回传删除前整包把已删词条复活」的数据丢失。
