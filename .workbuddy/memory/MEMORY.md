@@ -1,6 +1,6 @@
 # 英语自学屋 · 项目长期记忆
 
-换设备先读本文件；细节看 `README.md`、`docs/需求文档.md`（变更记录与 §10）、`CHANGELOG.md`、`.workbuddy/memory/` 日志。**线上版本以 CHANGELOG 最新条目 / 远端 tag 为准**。本文件 11-26 19:50 再次精简去重（此前超出注入上限）。
+换设备先读 `docs/项目交接与换设备开发指南.md`（12-12 生成的完整交接资料，含换设备步骤 / 架构 / 同步红线 / 发布 SOP / 待办 / README 过时纠偏），本文件是精简速查；细节看 `README.md`、`docs/需求文档.md`（变更记录与 §10）、`CHANGELOG.md`、`.workbuddy/memory/` 日志。**线上版本以 CHANGELOG 最新条目 / 远端 tag 为准**。本文件 11-26 19:50 再次精简去重（此前超出注入上限）。
 
 ## 定位与技术
 - 两个孩子（老大五年级 / 老二幼儿园大班）的家庭英语网站：家长后台录内容看报告，孩子端翻卡 / 听写 / SM-2 / 跟读评测 / 单元挑战 / 学分商店。
@@ -30,7 +30,7 @@
 
 ## 发布与回归
 - 线上 `https://kids-english-home.app.workbuddy.host/?sharecode=3ON7DDCKUO`（必须带 sharecode）；按本地目录关联应用（appId 见 `.workbuddy/applications.yaml`），发布只覆盖代码、词条靠账号云同步。**每次发布须用户明确说「发布」**；固定链＝**存档（commit + tag + push）→ CHANGELOG 追加 → `npm run build` → 临时 `site/` → 静态托管发布 → 线上校验**；只发布不存档说「只发布」。**发布后不 commit**（否则 HEAD 与线上 commit 比对暂失效，下次发布重建恢复）。
-- **当前线上＝第十八次（11-26 19:53，`714d89b`，tag `release-20261126-1953`）**：C2 规则层 + C3 呈现层；`verified:true`，线上 JS 与本地构建逐字节一致。第十七次 `3e773fb`（响应式 + C1）；第十六次 `e3abc4f`（批次 0+1）；完整发布史见 CHANGELOG。
+- **当前线上＝第十九次（11-26 20:34，`8cb51bd`，tag `release-20261126-2034`）**：八项拍板全部上线（词量双轨 + C3 四项延后 + 识字选择 + 朗读开关 + 亲子挑战）；`verified:true`，线上 JS 与本地构建逐字节一致。第十八次 `714d89b`（C2 + C3）；第十七次 `3e773fb`（响应式 + C1）；完整发布史见 CHANGELOG。
 - **静态托管**：`language=static`，`startCmd` 写死 `python3 -m http.server 3000 --bind 0.0.0.0 --directory site` 并传 `port:3000`（平台 **`$PORT` 不展开**，否则 Python 退回 8000 超时 `SITES_START_FAILED`）；`retryable:false` 的失败禁止自行改参重试，须用户授权；云 SDK 绝对 endpoint + 网关分流 `/.cloud/*`。
 - **线上校验**：浏览器会话比对 `window.__BUILD__.commit` 与本地 HEAD、`/src/*` 应 404、云网关探测用 `/.cloud/database/rest/family_state` 或 `/.cloud/llm/models` 应 401（`/.cloud/family_state` 不是真实路由、会 404）、无 pageerror / 4xx；`/assets/*.js` 须在带 sharecode 会话内用 `page.request.get`（裸 fetch 被网关 403），局部函数名被 minify 不能当特征串。`check-online` 首屏「英语自学屋」误判属断言缺陷。
 - **回归**：`npm test`（`scripts/test-all.mjs` 自动扫描新增脚本）11-26 20:30 **37/37 全绿**（含 `smoke-c3.mjs` 21 项、`smoke-decisions.mjs` 24 项接线、`smoke-unit` C2/C3 + 词量/撤销/徽章/亲子断言）；`tsc -b` 通过，build 425.28 kB。`check-sign`/`check-ise`/`check-ai`/`list-models` 需真实凭证或云会话，已排除汇总。
@@ -40,6 +40,6 @@
 - GitHub 私有库 `git@github.com:jt1024/XBE-WB.git`（main）。**Git 仅在用户明确提出提交 / 推送时执行**（含 add/commit/status）；「发布前存档」为预授权固定动作。
 - 核心债：**规模假设失效**（283 条单机原型 → 7395 条 / 多设备 / 每天用 / 外部凭证，底层仍是整包 JSON + 全量深拷贝 + 单 chunk）。已关闭：P0-1 代码单点、P0-3 回归基线、真 bug B1–B7、删除墓碑、手机验证码入口、dist 静态托管、git 纳入发布链。
 - **剩余 P1 安全**：全局讯飞 `APISecret` 登录用户可读、`ise_usage` 客户端自报、DeepSeek Key 明文；根除需服务端代理（阶段 5，有后端成本）。云端历史版本已明确不做。
-- **11-26 20:07 八项拍板已本地实现（§10.19，未提交未发布）**：①词量双轨——保留 `Plan`、派生 `dailyTarget` + `STAGE_TARGETS`（幼儿园 3/3/0/2、小学低 4/4/0/3、小学高 5/5/2/3、雅思 8/8/4/4、legacy 5/5/0/3），`Plan.manual` 锁定家长覆盖，复习积压按 目标+max(2,40%) 缓冲、封顶 3 倍；②C3 四项延后全做——即时层申请即到账（当场扣分扣库存）、`Product.validDays` + `Redemption.expiresAt` 到期失效、心意分 24h 撤销写带 `reversalOf` 的负向新流水（原笔保留）、习惯徽章孩子自评→家长确认且挑战徽章可重置（`AppState.badges` 行键 `kidId|code`）；③初始化按孩子问「认汉字吗」定 `flashMode`，全局默认仍 en2zh；④家长「家庭设置」加朗读方式三档（本机 `xb-speak-mode`，孩子端无入口）；⑤亲子同词挑战 `AppState.parentFollows` + `parentChallengeRows`，只并排对比、不进家庭榜 / 不发学分；⑥超纲词轻共享默认不启用但保留口子；⑦小程序 / OCR / 自由对话留待以后；⑧语音笔记升级需求已删除。
-- **未开工**：SprintSession 翻面是否统一简化。P2/P3：内容类型扩展、错词复活赛、成长时间线、AI 学习分析 / 手抄报（超纲词轻共享默认不启用、小程序类留待以后，不算在办）。
+- **11-26 20:07 八项拍板已实现并随第十九次上线（§10.19）**：①词量双轨——保留 `Plan`、派生 `dailyTarget` + `STAGE_TARGETS`（幼儿园 3/3/0/2、小学低 4/4/0/3、小学高 5/5/2/3、雅思 8/8/4/4、legacy 5/5/0/3），`Plan.manual` 锁定家长覆盖，复习积压按 目标+max(2,40%) 缓冲、封顶 3 倍；②C3 四项延后全做——即时层申请即到账（当场扣分扣库存）、`Product.validDays` + `Redemption.expiresAt` 到期失效、心意分 24h 撤销写带 `reversalOf` 的负向新流水（原笔保留）、习惯徽章孩子自评→家长确认且挑战徽章可重置（`AppState.badges` 行键 `kidId|code`）；③初始化按孩子问「认汉字吗」定 `flashMode`，全局默认仍 en2zh；④家长「家庭设置」加朗读方式三档（本机 `xb-speak-mode`，孩子端无入口）；⑤亲子同词挑战 `AppState.parentFollows` + `parentChallengeRows`，只并排对比、不进家庭榜 / 不发学分；⑥超纲词轻共享默认不启用但保留口子；⑦小程序 / OCR / 自由对话留待以后；⑧语音笔记升级需求已删除。
+- **未开工**：SprintSession 翻面是否统一简化；笔记云同步登录态真实往返未实测（需邮箱 OTP 会话）。P2/P3：内容类型扩展、错词复活赛、成长时间线、AI 学习分析 / 手抄报（超纲词轻共享默认不启用、小程序类留待以后，不算在办）。积分体系上线后 4 周观察指标（主动学习率 / 能力星占比 ≥40% / 奖励到手即弃率 / 家长绕规则频率）尚未开始计。
 - 沟通：先结论后依据，方案可落地，欢迎指出前提假设有误与数据口径陷阱；需求讨论自动更新需求文档变更记录与每日日志。
